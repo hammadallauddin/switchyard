@@ -1,0 +1,76 @@
+# ---- Secrets and credentials (never commit) ----
+secrets.env
+*.env
+.env
+.env.*
+!*.env.example
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.jks
+id_rsa*
+id_ed25519*
+credentials.json
+service-account*.json
+*.secret
+*.secrets
+
+# ---- Go build output ----
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+__debug_bin*
+
+# ---- Test and coverage output ----
+coverage.*
+*.coverprofile
+/test-results/
+/playwright-report/
+/blob-report/
+scripts/load/results/
+
+# ---- Frontend ----
+node_modules/
+web/console/dist/
+web/console/.vite/
+*.tsbuildinfo
+.eslintcache
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ---- Local runtime data ----
+/data/
+*.log
+*.pid
+*.sqlite
+*.db
+deploy/volumes/
+
+# ---- Private project documents and local Claude files ----
+.claude/
+*.pdf
+
+# ---- IDE and OS ----
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- Local tool settings ----
+go.work
+go.work.sum
