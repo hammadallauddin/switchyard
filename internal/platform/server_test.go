@@ -172,7 +172,8 @@ func TestListenAndServe_ServesAndStops(t *testing.T) {
 	srv := &http.Server{Addr: addr, Handler: http.NotFoundHandler(), ReadHeaderTimeout: time.Second}
 	done := make(chan error, 1)
 	go func() { done <- ListenAndServe(ctx, srv, time.Second) }()
-	assert.Eventually(t, func() bool { return get(http.DefaultClient, "http://"+addr) }, waitFor, tick, "Run is serving")
+	assert.Eventually(t, func() bool { return get(http.DefaultClient, "http://"+addr) }, waitFor, tick,
+		"ListenAndServe is serving")
 	cancel()
 	select {
 	case err := <-done:
