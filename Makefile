@@ -17,7 +17,7 @@ endif
 
 .PHONY: all help fmt tidy lint test test-integration test-e2e cover build clean
 
-all: clean tidy lint test build ## Everything a PR needs locally, in order.
+all: clean tidy lint test cover build ## Everything a PR needs locally (no Docker), in order.
 
 help: ## List the targets.
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'

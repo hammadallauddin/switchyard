@@ -69,7 +69,7 @@ make all
 | Integration | `make test-integration` | yes |
 | End to end | `make test-e2e` | yes |
 | Coverage (fails under 80%) | `make cover` | no |
-| Everything a PR needs | `make all` | no |
+| Everything a PR needs (all of the above that don't need Docker) | `make all` | no |
 
 The race detector needs a C compiler. CI on Linux always runs with `-race`; on Windows without a compiler, `make test` runs without it and says so.
 
@@ -79,7 +79,7 @@ The race detector needs a C compiler. CI on Linux always runs with `-race`; on W
 internal/platform/   shared plumbing: config, secrets, logging, health, graceful shutdown
 ```
 
-New code follows the layered layout in [CONTRIBUTING.md](CONTRIBUTING.md#structure-go); folders are added when the first code needs them.
+New code follows the layered layout in [CONTRIBUTING.md](CONTRIBUTING.md#3-where-code-goes); folders are added when the first code needs them.
 
 ## Security
 

@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Switchyard is pre-1.0. Security fixes go into the latest release and `main`.
+Switchyard is pre-1.0 and has no releases yet. Security fixes go into `main`.
 
 ## Reporting a vulnerability
 

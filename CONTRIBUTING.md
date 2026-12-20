@@ -7,7 +7,7 @@ You need Go 1.27, Git, `make` (Windows: `winget install ezwinports.make`, or WSL
 ```sh
 git clone git@github.com:hammadallauddin/switchyard.git
 cd switchyard
-make all        # the same checks CI runs: clean, tidy, lint, test, build
+make all        # the checks CI runs that need no Docker: clean, tidy, lint, test, cover (80%), build
 ```
 
 `make help` lists every target.
@@ -16,7 +16,7 @@ make all        # the same checks CI runs: clean, tidy, lint, test, build
 
 1. Branch from `main`: `<type>/<short-description>`, type `feat`, `fix`, `chore`, `docs` or `test` (e.g. `feat/gemini-streaming`). One feature per branch.
 2. Write the code and its tests (see sections 3 and 4).
-3. Run `make all` and `make cover` (fails under 80%). If you touched storage, messaging or service wiring, also run `make test-integration test-e2e` (needs Docker).
+3. Run `make all` (it fails if coverage is under 80%). If you touched storage, messaging or service wiring, also run `make test-integration test-e2e` (needs Docker).
 4. Commit with [Conventional Commits](https://www.conventionalcommits.org/): `feat(gateway): stream responses`, `fix(budget): ...`.
 5. Open a pull request and fill in the checklist. It merges after **one approval** and these checks pass:
 
@@ -51,7 +51,6 @@ internal/
   infra/<technology>/          adapters: postgres, redis, nats, rest
   integrations/<provider>/     one adapter per external LLM provider
   platform/                    shared plumbing: config, secrets, logging, health, shutdown
-  testutil/                    shared test helpers
 resources/                     configs per profile, migrations and SQL per database, event schemas
 tests/                         system e2e scenarios, benchmarks, load tests
 ```
@@ -86,7 +85,7 @@ Imports point inward only: `cmd → infra / integrations → app → domain`. Th
   3. starts fakes for third-party APIs;
   4. starts the service with `Run` and waits for `/healthz`;
   5. runs the tests, then cleans up.
-- Tests call `t.Parallel()` and use unique ids so they don't collide. One full-flow test checks the API, the database and the events together.
+- Tests use unique ids so parallel runs don't collide. One full-flow test checks the API, the database and the events together.
 
 ## 5. Code style
 
