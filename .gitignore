@@ -17,8 +17,7 @@ service-account*.json
 *.exe
 *.test
 *.out
-coverage.*
-cover/
+/coverage/
 .scannerwork/
 __debug_bin*
 

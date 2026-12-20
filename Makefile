@@ -35,15 +35,15 @@ define race_note
 	@if [ -z "$(RACE_FLAG)" ]; then echo "warning: no C compiler or cgo disabled, running tests without -race (CI runs with -race)"; fi
 endef
 
-test: ## Unit tests with coverage data in cover/unit.
+test: ## Unit tests with coverage data in coverage/unit.
 	$(race_note)
-	@rm -rf cover/unit && mkdir -p cover/unit
-	$(GO) test $(RACE_FLAG) -cover -coverpkg=./internal/... ./... -args -test.gocoverdir="$(CURDIR)/cover/unit"
+	@rm -rf coverage/unit && mkdir -p coverage/unit
+	$(GO) test $(RACE_FLAG) -cover -coverpkg=./internal/... ./... -args -test.gocoverdir="$(CURDIR)/coverage/unit"
 
-test-integration: ## Testcontainers tests (needs Docker) with coverage data in cover/integration.
+test-integration: ## Testcontainers tests (needs Docker) with coverage data in coverage/integration.
 	$(race_note)
-	@rm -rf cover/integration && mkdir -p cover/integration
-	$(GO) test $(RACE_FLAG) -tags=integration -cover -coverpkg=./internal/... ./... -args -test.gocoverdir="$(CURDIR)/cover/integration"
+	@rm -rf coverage/integration && mkdir -p coverage/integration
+	$(GO) test $(RACE_FLAG) -tags=integration -cover -coverpkg=./internal/... ./... -args -test.gocoverdir="$(CURDIR)/coverage/integration"
 
 # E2E tests (e2e tag): cmd/<service>/main_test.go and tests/e2e.
 E2E_TEST_PATTERN := ^Test(E2E|Scenario)_
@@ -54,12 +54,12 @@ test-e2e: ## Service e2e (cmd/*/main_test.go) and system scenarios (tests/e2e); 
 	else $(GO) test -tags=e2e -count=1 -run '$(E2E_TEST_PATTERN)' $$pkgs; fi
 
 cover: ## Merge unit and integration coverage; fail under COVER_MIN percent.
-	@mkdir -p cover/unit cover/integration
-	@dirs="cover/unit"; \
-	if [ -n "$$(ls -A cover/integration)" ]; then dirs="$$dirs,cover/integration"; fi; \
-	$(GO) tool covdata textfmt -i="$$dirs" -o coverage.out
-	@$(GO) tool cover -func=coverage.out | tee cover/summary.txt | tail -n 1
-	@total="$$(tail -n 1 cover/summary.txt | awk '{print $$NF}' | tr -d '%')"; \
+	@mkdir -p coverage/unit coverage/integration
+	@dirs="coverage/unit"; \
+	if [ -n "$$(ls -A coverage/integration)" ]; then dirs="$$dirs,coverage/integration"; fi; \
+	$(GO) tool covdata textfmt -i="$$dirs" -o coverage/coverage.out
+	@$(GO) tool cover -func=coverage/coverage.out | tee coverage/summary.txt | tail -n 1
+	@total="$$(tail -n 1 coverage/summary.txt | awk '{print $$NF}' | tr -d '%')"; \
 	if awk -v t="$$total" -v m="$(COVER_MIN)" 'BEGIN { exit !(t + 0 < m + 0) }'; then \
 		echo "coverage $$total% is below $(COVER_MIN)%"; exit 1; \
 	fi; \
@@ -74,4 +74,4 @@ build: ## Build every cmd/* binary into bin/.
 	if [ "$$found" -eq 0 ]; then echo "build: no commands in cmd/ yet"; fi
 
 clean: ## Remove build and coverage output.
-	rm -rf bin cover coverage.out
+	rm -rf bin coverage
