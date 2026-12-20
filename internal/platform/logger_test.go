@@ -46,13 +46,40 @@ func TestLogger_RedactsSensitiveKeys(t *testing.T) {
 	var buf bytes.Buffer
 	newLogger(&buf, "info").Info("call",
 		"Authorization", "Bearer sk-sy-abc", "api_key", "k", "password", "p",
-		"token", "t", "client_secret", "c", "team", "insights")
+		"token", "t", "client_secret", "c", "admin_token", "a", "x-api-key", "x",
+		"secret_key", "s", "accessToken", "a2", "team", "insights")
 	line := decodeLines(t, &buf)[0]
-	for _, key := range []string{"Authorization", "api_key", "password", "token", "client_secret"} {
+	for _, key := range []string{
+		"Authorization", "api_key", "password", "token", "client_secret", "admin_token", "x-api-key", "secret_key",
+		"accessToken",
+	} {
 		assert.Equal(t, redacted, line[key], key)
 	}
 	assert.Equal(t, "insights", line["team"])
 	assert.NotContains(t, buf.String(), "sk-sy-abc")
+}
+
+func TestLogger_KeepsTokenCountsAndKeyIDs(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	newLogger(&buf, "info").Info("request",
+		"prompt_tokens", 12, "completion_tokens", 34, "max_tokens", 256, "key_id", "key-1")
+	line := decodeLines(t, &buf)[0]
+	assert.Equal(t, map[string]any{"prompt_tokens": 12.0, "completion_tokens": 34.0, "max_tokens": 256.0},
+		map[string]any{
+			"prompt_tokens": line["prompt_tokens"], "completion_tokens": line["completion_tokens"],
+			"max_tokens": line["max_tokens"],
+		})
+	assert.Equal(t, "key-1", line["key_id"])
+}
+
+func TestLogger_RedactsSecretInsideLoggedStruct(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	config := struct{ Credential Secret }{Credential: Secret("AIza-real")}
+	newLogger(&buf, "info").Info("loaded", "config", config)
+	assert.NotContains(t, buf.String(), "AIza-real")
+	assert.Contains(t, buf.String(), redacted)
 }
 
 func TestLogger_RedactsSecretValueUnderAnyKey(t *testing.T) {

@@ -9,12 +9,12 @@ import (
 	"time"
 )
 
-type logAttrsKey struct{}
-
-// logAttrs collects attributes that handlers add to a request's access line.
 // accessLogBaseAttrs counts method, path, status and duration_ms.
 const accessLogBaseAttrs = 4
 
+type logAttrsKey struct{}
+
+// logAttrs collects attributes that handlers add to a request's access line.
 type logAttrs struct {
 	mu    sync.Mutex
 	attrs []slog.Attr

@@ -29,6 +29,10 @@ func (s Secret) GoString() string { return redacted }
 // LogValue implements slog.LogValuer and hides the value.
 func (s Secret) LogValue() slog.Value { return slog.StringValue(redacted) }
 
+// MarshalJSON hides the value when a struct holding a Secret is encoded,
+// e.g. a config logged with slog's JSON handler.
+func (s Secret) MarshalJSON() ([]byte, error) { return []byte(`"` + redacted + `"`), nil }
+
 // LoadSecret reads envName, or the file named by <envName>_FILE (Docker
 // secrets), trimmed; empty is an error. Pass os.Getenv as getenv.
 func LoadSecret(getenv func(string) string, envName string) (Secret, error) {

@@ -1,9 +1,11 @@
 package platform
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -59,12 +61,19 @@ func TestLoadSecret_ErrorsOnEmptyFile(t *testing.T) {
 	assert.ErrorIs(t, err, ErrMissingSecret)
 }
 
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	data, err := json.Marshal(v)
+	require.NoError(t, err)
+	return strings.Trim(string(data), `"`)
+}
+
 func TestSecret_NeverPrintsValue(t *testing.T) {
 	t.Parallel()
 	secret := Secret("hunter2")
 	outputs := []string{
 		secret.String(), fmt.Sprintf("%v", secret), fmt.Sprintf("%+v", secret),
-		fmt.Sprintf("%#v", secret), secret.LogValue().String(),
+		fmt.Sprintf("%#v", secret), secret.LogValue().String(), mustJSON(t, secret),
 	}
 	for _, got := range outputs {
 		assert.Equal(t, redacted, got)
