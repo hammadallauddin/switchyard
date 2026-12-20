@@ -5,7 +5,6 @@
 [![Quality checks](https://github.com/hammadallauddin/switchyard/actions/workflows/quality-checks.yml/badge.svg)](https://github.com/hammadallauddin/switchyard/actions/workflows/quality-checks.yml)
 [![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=hammadallauddin_switchyard&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=hammadallauddin_switchyard)
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=hammadallauddin_switchyard&metric=coverage)](https://sonarcloud.io/summary/new_code?id=hammadallauddin_switchyard)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/hammadallauddin/switchyard/badge)](https://scorecard.dev/viewer/?uri=github.com/hammadallauddin/switchyard)
 [![Go](https://img.shields.io/github/go-mod/go-version/hammadallauddin/switchyard)](go.mod)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
