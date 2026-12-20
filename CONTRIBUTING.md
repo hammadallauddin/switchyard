@@ -31,6 +31,14 @@ make all        # the same checks CI runs: clean, tidy, lint, test, build
 
 Nobody pushes to `main` directly; only the owner can bypass the rules. Fork PRs get no secrets, so the owner re-runs `quality-gate` from a branch.
 
+These rules are the ruleset in `.github/rulesets/protect-main.json`. If you rename a required job, update that file in the same PR; after it merges, the owner applies it:
+
+```sh
+gh api -X PUT "repos/{owner}/{repo}/rulesets/$(gh api 'repos/{owner}/{repo}/rulesets' --jq '.[] | select(.name == "protect-main") | .id')" --input .github/rulesets/protect-main.json
+```
+
+On a new repository, create it once with `gh api -X POST 'repos/{owner}/{repo}/rulesets' --input .github/rulesets/protect-main.json`.
+
 ## 3. Where code goes
 
 Create a folder only when your code needs it. The target layout:
