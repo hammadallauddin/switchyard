@@ -7,7 +7,7 @@ You need Go 1.27, Git, `make` (Windows: `winget install ezwinports.make`, or WSL
 ```sh
 git clone git@github.com:hammadallauddin/switchyard.git
 cd switchyard
-make all        # the same checks CI runs: clean, tidy, vet, lint, test, build
+make all        # the same checks CI runs: clean, tidy, lint, test, build
 ```
 
 `make help` lists every target.
@@ -22,7 +22,7 @@ make all        # the same checks CI runs: clean, tidy, vet, lint, test, build
 
 | Check | What it does |
 |---|---|
-| `lint` | gofmt, go vet, golangci-lint |
+| `lint` | golangci-lint: every linter (go vet included) and the formatting check |
 | `unit-tests`, `e2e-tests` | tests with the race detector; e2e with Testcontainers |
 | `quality-gate` | SonarQube: coverage ≥ 80%, no new bugs or vulnerabilities |
 | `image-scan` | builds images, Trivy scan |

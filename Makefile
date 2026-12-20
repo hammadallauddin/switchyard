@@ -15,9 +15,9 @@ else
 RACE_FLAG :=
 endif
 
-.PHONY: all help fmt tidy vet lint test test-integration test-e2e cover build clean
+.PHONY: all help fmt tidy lint test test-integration test-e2e cover build clean
 
-all: clean tidy vet lint test build ## Everything a PR needs locally, in order.
+all: clean tidy lint test build ## Everything a PR needs locally, in order.
 
 help: ## List the targets.
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
@@ -28,13 +28,7 @@ fmt: ## Format all Go code (gci import order + gofumpt).
 tidy: ## Tidy go.mod and go.sum.
 	$(GO) mod tidy
 
-vet: ## go vet.
-	$(GO) vet ./...
-
-lint: ## gofmt check, go vet and golangci-lint.
-	@unformatted="$$(gofmt -l .)"; \
-	if [ -n "$$unformatted" ]; then echo "gofmt needed on:"; echo "$$unformatted"; exit 1; fi
-	$(GO) vet ./...
+lint: ## golangci-lint: all linters (go vet included) and the formatting check.
 	golangci-lint run
 
 define race_note
