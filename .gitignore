@@ -1,34 +1,5 @@
-# Secrets
-*.env
-.env.*
-!*.env.example
-*.pem
-*.key
-*.crt
-*.p12
-*.pfx
-id_rsa*
-id_ed25519*
-credentials.json
-service-account*.json
-
-# Build and test output
-/bin/
-*.exe
-*.test
-*.out
-/coverage/
-.scannerwork/
-__debug_bin*
-
-# Private docs and local tools
+# Private planning documents
 .claude/
-go.work
-go.work.sum
 
-# IDE and OS
-.idea/
-.vscode/
-*.swp
-.DS_Store
-Thumbs.db
+# Test coverage output (make test, make cover)
+/coverage/
