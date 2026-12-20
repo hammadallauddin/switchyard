@@ -66,10 +66,9 @@ cover: ## Merge unit and integration coverage; fail under COVER_MIN percent.
 	echo "coverage $$total% (minimum $(COVER_MIN)%)"
 
 build: ## Build every cmd/* binary into bin/.
-	@mkdir -p bin
 	@found=0; for d in cmd/*/; do \
 		[ -d "$$d" ] || continue; found=1; \
-		name="$$(basename "$$d")"; echo "build $$name"; \
+		name="$$(basename "$$d")"; echo "build $$name"; mkdir -p bin; \
 		$(GO) build -trimpath -o "bin/$$name" "./$$d" || exit 1; \
 	done; \
 	if [ "$$found" -eq 0 ]; then echo "build: no commands in cmd/ yet"; fi
