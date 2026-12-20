@@ -153,15 +153,15 @@ func TestServe_ErrorsOnClosedListener(t *testing.T) {
 	assert.Error(t, Serve(context.Background(), srv, listener, time.Second))
 }
 
-func TestRun_ErrorsOnInvalidAddress(t *testing.T) {
+func TestListenAndServe_ErrorsOnInvalidAddress(t *testing.T) {
 	t.Parallel()
 	srv := &http.Server{Addr: "256.0.0.1:99999", ReadHeaderTimeout: time.Second}
-	err := Run(context.Background(), srv, time.Second)
+	err := ListenAndServe(context.Background(), srv, time.Second)
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, http.ErrServerClosed)
 }
 
-func TestRun_ServesAndStops(t *testing.T) {
+func TestListenAndServe_ServesAndStops(t *testing.T) {
 	t.Parallel()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -171,7 +171,7 @@ func TestRun_ServesAndStops(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	srv := &http.Server{Addr: addr, Handler: http.NotFoundHandler(), ReadHeaderTimeout: time.Second}
 	done := make(chan error, 1)
-	go func() { done <- Run(ctx, srv, time.Second) }()
+	go func() { done <- ListenAndServe(ctx, srv, time.Second) }()
 	assert.Eventually(t, func() bool { return get(http.DefaultClient, "http://"+addr) }, waitFor, tick, "Run is serving")
 	cancel()
 	select {

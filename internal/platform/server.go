@@ -13,8 +13,8 @@ import (
 // forceGrace is how long cancelled handlers get before connections close.
 const forceGrace = 2 * time.Second
 
-// Run listens on srv.Addr and calls Serve.
-func Run(ctx context.Context, srv *http.Server, drainTimeout time.Duration) error {
+// ListenAndServe listens on srv.Addr and calls Serve.
+func ListenAndServe(ctx context.Context, srv *http.Server, drainTimeout time.Duration) error {
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(ctx, "tcp", srv.Addr)
 	if err != nil {
