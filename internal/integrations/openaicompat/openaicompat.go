@@ -126,11 +126,6 @@ func (c *Client) Chat(ctx context.Context, request chat.Request) (chat.Response,
 	return fromWire(body, request.Model), nil
 }
 
-// Stream is not implemented until Phase 2.
-func (c *Client) Stream(context.Context, chat.Request) (<-chan chat.Chunk, error) {
-	return nil, provider.ErrStreamingUnsupported
-}
-
 // send posts body to /chat/completions, with a bearer token only when a key
 // is configured (local servers usually have none).
 func (c *Client) send(ctx context.Context, body chatRequest) (*http.Response, error) {

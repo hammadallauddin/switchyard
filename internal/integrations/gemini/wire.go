@@ -147,11 +147,7 @@ func fromWire(body generateResponse, requestedModel string) chat.Response {
 	response := chat.Response{
 		ID:    body.ResponseID,
 		Model: body.ModelVersion,
-		Usage: chat.Usage{
-			PromptTokens:     body.UsageMetadata.PromptTokenCount,
-			CompletionTokens: body.UsageMetadata.CandidatesTokenCount + body.UsageMetadata.ThoughtsTokenCount,
-			ReasoningTokens:  body.UsageMetadata.ThoughtsTokenCount,
-		},
+		Usage: toUsage(body.UsageMetadata),
 	}
 	if response.Model == "" {
 		response.Model = requestedModel
@@ -164,6 +160,15 @@ func fromWire(body generateResponse, requestedModel string) chat.Response {
 	response.Content = answerText(first.Content.Parts)
 	response.FinishReason = mapFinishReason(first.FinishReason)
 	return response
+}
+
+// toUsage counts thinking tokens as output, as Gemini bills them.
+func toUsage(usage usageMetadata) chat.Usage {
+	return chat.Usage{
+		PromptTokens:     usage.PromptTokenCount,
+		CompletionTokens: usage.CandidatesTokenCount + usage.ThoughtsTokenCount,
+		ReasoningTokens:  usage.ThoughtsTokenCount,
+	}
 }
 
 // answerText joins the text parts, skipping the model's thoughts.
