@@ -1,24 +1,38 @@
 # syntax=docker/dockerfile:1
-# The Switchyard image: the one binary in cmd/service.
-#   docker build -t switchyard .
-#   docker build --target tests .     (unit tests with the race detector)
+#
+# The Switchyard image: the cmd/service binary on distroless, about 18 MB.
+#
+#   make docker                      build it (fails over the size budget)
+#   make run                         run it with the local profile
+#   docker build --target tests .    unit tests with the race detector
+#
+# Staying small: a static, stripped binary (CGO_ENABLED=0, -s -w) on a base
+# with no shell or package manager; only the binary and the configs are
+# copied in. Add nothing else to the run stage.
 
 ARG GO_VERSION=1.27
 
+# ---- build: compile a static binary ----------------------------------------
 FROM golang:${GO_VERSION} AS build
 WORKDIR /src
+# Modules first: this layer is reused until go.mod or go.sum change.
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/service ./cmd/service
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/service ./cmd/service
 
-# The golang image has a C compiler, so -race works here on any host.
+# ---- tests (only with --target tests): this image has a C compiler for -race
 FROM build AS tests
-RUN CGO_ENABLED=1 go test -race -cover ./...
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=1 go test -race -cover ./...
 
+# ---- run: the final image, non-root -----------------------------------------
 FROM gcr.io/distroless/static-debian12:nonroot AS run
 WORKDIR /app
-COPY --from=build /out/service /app/service
-COPY resources/config/ /app/resources/config/
-USER 1000:1000
+COPY --from=build /out/service ./service
+# PROFILE (default local) picks resources/config/configuration-<profile>.yaml.
+COPY resources/config/ ./resources/config/
+USER nonroot:nonroot
+EXPOSE 8080
 ENTRYPOINT ["/app/service"]
