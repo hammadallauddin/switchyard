@@ -2,23 +2,11 @@
 ---
 test_name: The service is alive and ready
 
-stages:
-  - name: GET /healthz answers ok
-    request:
-      url: "{base_url}/healthz"
-      method: GET
-      timeout: !int "{timeout}"
-    response:
-      status_code: 200
-      json:
-        status: ok
+includes:
+  - !include config/common.yaml
 
-  - name: GET /readyz answers ok
-    request:
-      url: "{base_url}/readyz"
-      method: GET
-      timeout: !int "{timeout}"
-    response:
-      status_code: 200
-      json:
-        status: ok
+stages:
+  - type: ref
+    id: health
+  - type: ref
+    id: ready

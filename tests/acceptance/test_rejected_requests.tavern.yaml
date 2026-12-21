@@ -3,6 +3,9 @@
 ---
 test_name: Unsupported requests are refused with a 400
 
+includes:
+  - !include config/common.yaml
+
 marks:
   - parametrize:
       key: body
