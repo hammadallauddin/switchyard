@@ -1,6 +1,7 @@
 // Package rest is the service's HTTP edge. rest.go lists every endpoint
 // the service serves, in one place; each endpoint's handler lives in a
-// controller file (chat_controller.go), and the JSON shapes in wire.go.
+// controller file (chat_controller.go, docs_controller.go), and the JSON
+// shapes in wire.go.
 package rest
 
 import (
@@ -28,6 +29,8 @@ const (
 	routeHealth = "GET " + pathHealth
 	routeReady  = "GET " + pathReady
 	routeChat   = "POST /v1/chat/completions"
+	routeSpec   = "GET /openapi.yaml"
+	routeDocs   = "GET /docs"
 )
 
 // NewHandler returns the service's HTTP handler: every endpoint, wrapped in
@@ -38,12 +41,14 @@ func NewHandler(logger *slog.Logger, health http.Handler, chatController *ChatCo
 	mux.Handle(routeHealth, health)
 	mux.Handle(routeReady, health)
 	mux.HandleFunc(routeChat, chatController.chatCompletions)
+	mux.HandleFunc(routeSpec, spec)
+	mux.HandleFunc(routeDocs, docs)
 	return withRequestID(platform.AccessLog(logger, pathHealth, pathReady)(mux))
 }
 
 // endpoints lists every route NewHandler registers.
 func endpoints() []string {
-	return []string{routeHealth, routeReady, routeChat}
+	return []string{routeHealth, routeReady, routeChat, routeSpec, routeDocs}
 }
 
 // withRequestID gives every request an X-Request-ID, echoed in the
