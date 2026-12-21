@@ -10,7 +10,7 @@
 
 > **Status:** early development. This README describes only what is merged; sections are added as features land.
 
-**Owner:** [@hammadallauddin](https://github.com/hammadallauddin) · **Readiness:** [Production Readiness Review](prr.md)
+**Owner:** [@hammadallauddin](https://github.com/hammadallauddin)
 
 ### Scope right now
 
