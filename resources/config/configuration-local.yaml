@@ -1,15 +1,13 @@
 # Switchyard configuration: profile "local"
 #
 # The project has one config file per profile, holding every setting of the
-# service (cmd/service); blocks are added as the gateway, control plane and
-# ledger arrive.
-# Environment: a developer machine, running the service in Docker
-#   (docker build -t switchyard . && docker run -p 8080:8080 switchyard).
+# service (cmd/service).
+# Environment: a developer machine, running the service in Docker:
+#   docker build -t switchyard . && docker run --env-file .env -p 8080:8080 switchyard
 # Selected by: the default when PROFILE is unset. -config <path> overrides it.
-# Other profiles: test (the e2e tests). staging and prod are added once
-#   Switchyard has a deployment target.
-# Secrets: none yet. Later blocks name the env var that holds a secret,
-#   never the value.
+# Other profiles: test (the e2e tests), staging (Render). prod comes later.
+# Secrets: GEMINI_API_KEY, from a git-ignored .env file (GEMINI_API_KEY=...).
+#   This file names the variable, never the value.
 
 service:
   # Name in every log line (and later in metrics and traces).
@@ -26,3 +24,27 @@ server:
   read_header_timeout: 5s
   # How long in-flight requests get to finish on shutdown (SIGTERM).
   drain_timeout: 10s
+
+# One provider instance: Gemini on its free tier.
+providers:
+  - name: gemini
+    type: gemini
+    api_key_env: GEMINI_API_KEY
+    # Per call; for streams, until the answer starts.
+    timeout: 30s
+
+# Retries, backoff and breakers. Omitted settings use the router defaults:
+# retries 1, backoff 200ms to 2s, breaker 5 failures / 30s, request 120s,
+# stream idle 30s.
+routing:
+  retries: 1
+
+# The one model chain every AI request uses, whatever model the client
+# names: tried in order. Both models are free on Gemini's free tier, each
+# with its own quota, so the second covers the first's limits. Checked
+# against https://ai.google.dev/gemini-api/docs/pricing on 2026-12-21.
+model:
+  attempt_timeout: 30s
+  chain:
+    - { provider: gemini, model: gemini-3.5-flash-lite, max_output_tokens: 2048 }
+    - { provider: gemini, model: gemini-3.6-flash, max_output_tokens: 2048 }
