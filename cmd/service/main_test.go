@@ -26,14 +26,15 @@ const (
 	tick    = 20 * time.Millisecond
 )
 
-// freeAddr returns a localhost address with a port nothing listens on.
-func freeAddr(t *testing.T) string {
+// freePort returns a port nothing listens on.
+func freePort(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	addr := listener.Addr().String()
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
 	require.NoError(t, listener.Close())
-	return addr
+	return port
 }
 
 // writeConfig writes a config file and returns its path.
@@ -62,12 +63,12 @@ func status(t *testing.T, url string) int {
 
 // runUntilHealthy runs the service with the config at path, waits for
 // /healthz, then stops it and requires a clean shutdown.
-func runUntilHealthy(t *testing.T, addr, path string) {
+func runUntilHealthy(t *testing.T, port, path string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- main.Run(ctx, quietLogger(), []string{"-config", path}, noEnv) }()
-	baseURL := "http://" + addr
+	baseURL := "http://127.0.0.1:" + port
 
 	require.Eventually(t, func() bool { return status(t, baseURL+"/healthz") == http.StatusOK }, waitFor, tick)
 	assert.Equal(t, http.StatusOK, status(t, baseURL+"/readyz"))
@@ -90,17 +91,23 @@ func shipped(profile string) string {
 // config. It is the only test on that config's fixed port.
 func TestE2E_RunsWithTheTestProfile(t *testing.T) {
 	t.Parallel()
-	runUntilHealthy(t, "127.0.0.1:18080", shipped("test"))
+	runUntilHealthy(t, "18080", shipped("test"))
 }
 
 func TestE2E_LocalConfigIsValid(t *testing.T) {
 	t.Parallel()
 	content, err := os.ReadFile(shipped("local"))
 	require.NoError(t, err)
-	addr := freeAddr(t)
-	listen := regexp.MustCompile(`(?m)^(\s*listen:).*$`)
-	local := listen.ReplaceAllString(string(content), "${1} "+addr) // only the port changes
-	runUntilHealthy(t, addr, writeConfig(t, local))
+	port := freePort(t)
+	portLine := regexp.MustCompile(`(?m)^(\s*port:).*$`)
+	local := portLine.ReplaceAllString(string(content), "${1} "+port) // only the port changes
+	runUntilHealthy(t, port, writeConfig(t, local))
+}
+
+func TestE2E_ServesWithAWrittenConfig(t *testing.T) {
+	t.Parallel()
+	port := freePort(t)
+	runUntilHealthy(t, port, writeConfig(t, "server:\n  port: "+port+"\n  drain_timeout: 1s\n"))
 }
 
 func TestE2E_RejectsBadConfig(t *testing.T) {
@@ -111,11 +118,12 @@ func TestE2E_RejectsBadConfig(t *testing.T) {
 		wantErr string
 	}{
 		"missing file":    {args: []string{"-config", filepath.Join(t.TempDir(), "absent.yaml")}, wantErr: "read config"},
-		"unknown key":     {args: configFile("server:\n  listen: :0\n  port: 80\n"), wantErr: "port"},
+		"unknown key":     {args: configFile("server:\n  port: 8080\n  listen: :80\n"), wantErr: "listen"},
 		"every failure":   {args: configFile("server:\n  drain_timeout: -1s\n"), wantErr: "server.drain_timeout"},
-		"no listen":       {args: configFile("server:\n  drain_timeout: 1s\n"), wantErr: "server.listen"},
+		"no port":         {args: configFile("server:\n  drain_timeout: 1s\n"), wantErr: "server.port"},
+		"port too high":   {args: configFile("server:\n  port: 70000\n"), wantErr: "server.port"},
 		"unknown flag":    {args: []string{"-port", "80"}, wantErr: "parse flags"},
-		"stray argument":  {args: append(configFile("server:\n  listen: :0\n"), "extra"), wantErr: "unexpected arguments"},
+		"stray argument":  {args: append(configFile("server:\n  port: 8080\n"), "extra"), wantErr: "unexpected arguments"},
 		"profile default": {args: nil, wantErr: "resources/config/configuration-local.yaml"},
 	}
 	for name, tc := range tests {

@@ -10,7 +10,7 @@
 # Secrets: none; tests use fake providers.
 
 server:
-  # Address to serve on; loopback only, a fixed port the e2e spec calls.
-  listen: "127.0.0.1:18080"
+  # A fixed port the e2e spec calls.
+  port: 18080
   # Short, so shutdown tests finish quickly.
   drain_timeout: 1s

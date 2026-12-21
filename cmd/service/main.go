@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -32,13 +33,15 @@ const (
 	configPathFormat = "resources/config/configuration-%s.yaml"
 	// defaultDrainTimeout is how long in-flight requests get on shutdown.
 	defaultDrainTimeout = 10 * time.Second
+	// maxPort is the highest TCP port.
+	maxPort = 65535
 	// readHeaderTimeout bounds slow clients; there is no write timeout, so
 	// slow streams are not cut.
 	readHeaderTimeout = 5 * time.Second
 )
 
 var (
-	errMissingListen  = errors.New("server.listen is required")
+	errInvalidPort    = errors.New("server.port must be between 1 and 65535")
 	errNegativeDrain  = errors.New("server.drain_timeout must not be negative")
 	errUnexpectedArgs = errors.New("unexpected arguments")
 )
@@ -52,7 +55,7 @@ type config struct {
 
 // serverConfig is the HTTP server block.
 type serverConfig struct {
-	Listen       string        `yaml:"listen"`        // address to serve on, e.g. ":8080"
+	Port         int           `yaml:"port"`          // TCP port, on every interface
 	DrainTimeout time.Duration `yaml:"drain_timeout"` // zero uses defaultDrainTimeout
 }
 
@@ -79,11 +82,11 @@ func Run(ctx context.Context, logger *slog.Logger, args []string, getenv func(st
 	mux.Handle("GET /healthz", health)
 	mux.Handle("GET /readyz", health)
 	server := &http.Server{
-		Addr:              cfg.Server.Listen,
+		Addr:              ":" + strconv.Itoa(cfg.Server.Port),
 		Handler:           platform.AccessLog(logger, "/healthz", "/readyz")(mux),
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
-	logger.Info("switchyard listening", slog.String("addr", cfg.Server.Listen), slog.String("config", cfg.source))
+	logger.Info("switchyard listening", slog.Int("port", cfg.Server.Port), slog.String("config", cfg.source))
 	go func() {
 		<-ctx.Done()
 		health.SetNotReady()
@@ -122,8 +125,8 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 // validate reports every invalid setting.
 func (c config) validate() error {
 	var errs []error
-	if c.Server.Listen == "" {
-		errs = append(errs, errMissingListen)
+	if c.Server.Port < 1 || c.Server.Port > maxPort {
+		errs = append(errs, errInvalidPort)
 	}
 	if c.Server.DrainTimeout < 0 {
 		errs = append(errs, errNegativeDrain)

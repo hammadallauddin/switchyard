@@ -12,7 +12,7 @@
 #   never the value.
 
 server:
-  # Address to serve on inside the container.
-  listen: ":8080"
+  # Port to serve on inside the container.
+  port: 8080
   # How long in-flight requests get to finish on shutdown (SIGTERM).
   drain_timeout: 10s
