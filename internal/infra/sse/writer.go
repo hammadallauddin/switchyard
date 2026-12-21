@@ -48,13 +48,13 @@ func (w *Writer) Done() error {
 	return w.write([]byte(doneData))
 }
 
+// write sends one data event and flushes it. The parts are written in
+// turn rather than joined: net/http buffers them, and nothing is copied.
 func (w *Writer) write(data []byte) error {
-	event := make([]byte, 0, len(data)+len("data: \n\n"))
-	event = append(event, "data: "...)
-	event = append(event, data...)
-	event = append(event, "\n\n"...)
-	if _, err := w.w.Write(event); err != nil {
-		return fmt.Errorf("write event: %w", err)
+	for _, part := range [][]byte{[]byte("data: "), data, []byte("\n\n")} {
+		if _, err := w.w.Write(part); err != nil {
+			return fmt.Errorf("write event: %w", err)
+		}
 	}
 	w.flusher.Flush()
 	return nil
