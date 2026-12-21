@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,29 +14,36 @@ import (
 	"github.com/hammadallauddin/switchyard/internal/platform"
 )
 
-func serve(t *testing.T, handler http.Handler, method, path string) int {
+func newHandler(logs *bytes.Buffer, router *fakeRouter) http.Handler {
+	logger := slog.New(slog.NewJSONHandler(logs, nil))
+	return rest.NewHandler(logger, platform.NewHealth(nil), rest.NewChatController(router, testRoute(), logger))
+}
+
+func serve(t *testing.T, handler http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), method, path, http.NoBody))
-	return recorder.Code
+	request := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+	handler.ServeHTTP(recorder, request)
+	return recorder
 }
 
 func TestNewHandler_Routes(t *testing.T) {
 	t.Parallel()
-	handler := rest.NewHandler(slog.New(slog.DiscardHandler), platform.NewHealth(nil))
+	handler := newHandler(&bytes.Buffer{}, &fakeRouter{})
 	tests := map[string]struct {
 		method, path string
 		want         int
 	}{
 		"health":       {http.MethodGet, "/healthz", http.StatusOK},
 		"ready":        {http.MethodGet, "/readyz", http.StatusOK},
+		"chat":         {http.MethodPost, "/v1/chat/completions", http.StatusBadRequest},
 		"unknown path": {http.MethodGet, "/nope", http.StatusNotFound},
 		"wrong method": {http.MethodPost, "/healthz", http.StatusMethodNotAllowed},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.want, serve(t, handler, tc.method, tc.path))
+			assert.Equal(t, tc.want, serve(t, handler, tc.method, tc.path, "").Code)
 		})
 	}
 }
@@ -43,12 +51,39 @@ func TestNewHandler_Routes(t *testing.T) {
 func TestNewHandler_LogsRequestsButNotHealthChecks(t *testing.T) {
 	t.Parallel()
 	var logs bytes.Buffer
-	handler := rest.NewHandler(slog.New(slog.NewJSONHandler(&logs, nil)), platform.NewHealth(nil))
+	handler := newHandler(&logs, &fakeRouter{})
 
-	serve(t, handler, http.MethodGet, "/healthz")
-	serve(t, handler, http.MethodGet, "/readyz")
+	serve(t, handler, http.MethodGet, "/healthz", "")
+	serve(t, handler, http.MethodGet, "/readyz", "")
 	assert.Empty(t, logs.String(), "probes are not logged")
 
-	serve(t, handler, http.MethodGet, "/nope")
+	serve(t, handler, http.MethodGet, "/nope", "")
 	assert.Contains(t, logs.String(), "/nope")
+	assert.Contains(t, logs.String(), "request_id")
+}
+
+func TestNewHandler_RequestID(t *testing.T) {
+	t.Parallel()
+	handler := newHandler(&bytes.Buffer{}, &fakeRouter{})
+	tests := map[string]struct {
+		sent     string
+		keepSent bool
+	}{
+		"kept when sane":     {sent: "abc-123_x.y", keepSent: true},
+		"made when missing":  {sent: ""},
+		"made when insane":   {sent: "bad id\twith spaces"},
+		"made when too long": {sent: strings.Repeat("a", 129)},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", http.NoBody)
+			request.Header.Set("X-Request-ID", tc.sent)
+			handler.ServeHTTP(recorder, request)
+			got := recorder.Header().Get("X-Request-ID")
+			assert.NotEmpty(t, got)
+			assert.Equal(t, tc.keepSent, got == tc.sent)
+		})
+	}
 }

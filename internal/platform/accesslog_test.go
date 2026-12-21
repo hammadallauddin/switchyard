@@ -16,8 +16,11 @@ func TestAccessLog_LogsRequestFields(t *testing.T) {
 		w.WriteHeader(http.StatusTeapot)
 	})
 	handler := AccessLog(newLogger(&buf, "info"), "/healthz")(teapot)
-	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil))
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	req.Header.Set("X-Request-ID", "req-1")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
 	line := decodeLines(t, &buf)[0]
+	assert.Equal(t, "req-1", line["request_id"])
 	assert.Equal(t, "POST", line["method"])
 	assert.Equal(t, "/v1/chat/completions", line["path"])
 	assert.InDelta(t, http.StatusTeapot, line["status"], 0)

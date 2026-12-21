@@ -7,8 +7,9 @@ import (
 	"time"
 )
 
-// AccessLog logs one INFO line per request (method, path, status and
-// duration), except for the skip paths.
+// AccessLog logs one INFO line per request (method, path, status,
+// duration and the X-Request-ID header, when set), except for the skip
+// paths.
 func AccessLog(log *slog.Logger, skip ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -19,12 +20,16 @@ func AccessLog(log *slog.Logger, skip ...string) func(http.Handler) http.Handler
 			start := time.Now()
 			recorder := &statusRecorder{ResponseWriter: w}
 			next.ServeHTTP(recorder, r)
-			log.LogAttrs(r.Context(), slog.LevelInfo, "request",
+			attrs := []slog.Attr{
 				slog.String("method", r.Method),
 				slog.String("path", r.URL.Path),
 				slog.Int("status", recorder.statusOrOK()),
 				slog.Int64("duration_ms", time.Since(start).Milliseconds()),
-			)
+			}
+			if id := r.Header.Get("X-Request-ID"); id != "" {
+				attrs = append(attrs, slog.String("request_id", id))
+			}
+			log.LogAttrs(r.Context(), slog.LevelInfo, "request", attrs...)
 		})
 	}
 }
