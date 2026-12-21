@@ -15,7 +15,7 @@ else
 RACE_FLAG :=
 endif
 
-.PHONY: all help fmt tidy lint test test-integration test-e2e cover build clean
+.PHONY: all help fmt tidy lint test test-integration test-e2e test-acceptance cover build clean
 
 all: clean tidy lint test cover build ## Everything a PR needs locally (no Docker), in order.
 
@@ -28,8 +28,8 @@ fmt: ## Format all Go code (gci import order + gofumpt).
 tidy: ## Tidy go.mod and go.sum.
 	$(GO) mod tidy
 
-lint: ## golangci-lint: all linters (go vet included) and the formatting check.
-	golangci-lint run
+lint: ## golangci-lint: all linters (go vet included) and the formatting check, test tags included.
+	golangci-lint run --build-tags=e2e,integration
 
 define race_note
 	@if [ -z "$(RACE_FLAG)" ]; then echo "warning: no C compiler or cgo disabled, running tests without -race (CI runs with -race)"; fi
@@ -52,6 +52,19 @@ test-e2e: ## Service e2e (cmd/*/main_test.go) and system scenarios (tests/e2e); 
 	@pkgs="$$(grep -rl --include='*_test.go' '^//go:build e2e' cmd tests 2>/dev/null | xargs -r -n1 dirname | sort -u | sed 's|^|./|')"; \
 	if [ -z "$$pkgs" ]; then echo "test-e2e: no e2e tests yet, skipping"; \
 	else $(GO) test -tags=e2e -count=1 -run '$(E2E_TEST_PATTERN)' $$pkgs; fi
+
+# Acceptance tests: pytest + Tavern, YAML only (tests/acceptance/test_*.tavern.yaml),
+# run in a Python container so nothing is installed locally. ENV picks
+# tests/acceptance/config/configuration-$(ENV).yaml.
+ENV            ?= local
+PYTHON_IMAGE   ?= python:3.13-slim
+TAVERN_VERSION ?= 4.0.2
+
+test-acceptance: ## Black-box tests against a running Switchyard: ENV=local (Docker) or ENV=staging (Render).
+	MSYS_NO_PATHCONV=1 docker run --rm -v "$(CURDIR)/tests/acceptance:/acceptance:ro" -w /acceptance \
+		--add-host=host.docker.internal:host-gateway $(PYTHON_IMAGE) sh -c \
+		'pip install --quiet --disable-pip-version-check --root-user-action=ignore "tavern==$(TAVERN_VERSION)" && \
+		pytest -p no:cacheprovider -v --tavern-global-cfg config/configuration-$(ENV).yaml'
 
 cover: ## Merge unit and integration coverage; fail under COVER_MIN percent.
 	@mkdir -p coverage/unit coverage/integration

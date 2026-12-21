@@ -1,0 +1,56 @@
+# Real chat completions through the configured model chain: these call the
+# provider, so they use a little of its quota.
+---
+test_name: A chat completion answers through the model chain
+
+stages:
+  - name: POST /v1/chat/completions answers, naming the model and provider
+    request:
+      url: "{base_url}/v1/chat/completions"
+      method: POST
+      timeout: !int "{timeout}"
+      headers:
+        X-Request-ID: acceptance-chat
+      json:
+        model: any-name-is-ignored
+        messages:
+          - role: user
+            content: "Reply with the single word: pong"
+    response:
+      status_code: 200
+      headers:
+        X-Request-ID: acceptance-chat
+        X-Switchyard-Provider: !anystr
+      strict:
+        - json:off
+      json:
+        object: chat.completion
+        model: !anystr
+        choices:
+          - index: 0
+            message:
+              role: assistant
+              content: !anystr
+            finish_reason: !anystr
+        usage:
+          total_tokens: !anyint
+
+---
+test_name: A streamed chat completion answers with server-sent events
+
+stages:
+  - name: POST /v1/chat/completions with stream true starts an event stream
+    request:
+      url: "{base_url}/v1/chat/completions"
+      method: POST
+      timeout: !int "{timeout}"
+      json:
+        stream: true
+        messages:
+          - role: user
+            content: "Reply with the single word: pong"
+    response:
+      status_code: 200
+      headers:
+        content-type: text/event-stream
+        X-Switchyard-Provider: !anystr

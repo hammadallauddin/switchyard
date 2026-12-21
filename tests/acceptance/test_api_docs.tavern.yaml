@@ -1,0 +1,22 @@
+# The API description and Swagger UI are served.
+---
+test_name: The API docs are served
+
+stages:
+  - name: GET /openapi.yaml returns the spec
+    request:
+      url: "{base_url}/openapi.yaml"
+      method: GET
+      timeout: !int "{timeout}"
+    response:
+      status_code: 200
+
+  - name: GET /docs returns Swagger UI
+    request:
+      url: "{base_url}/docs"
+      method: GET
+      timeout: !int "{timeout}"
+    response:
+      status_code: 200
+      headers:
+        content-type: text/html; charset=utf-8
