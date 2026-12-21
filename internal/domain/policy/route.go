@@ -1,6 +1,5 @@
-// Package policy holds the rules a team's traffic follows. A route maps an
-// alias the application asks for to the chain of provider entries tried in
-// order.
+// Package policy holds the rules traffic follows. A route is the chain of
+// provider entries a request is tried on, in order.
 package policy
 
 import (
@@ -21,8 +20,8 @@ var (
 	ErrInvalidMaxOutputTokens = errors.New("max output tokens must be positive")
 )
 
-// Route is what an alias resolves to: the entries tried in order, each
-// attempt bounded by AttemptTimeout.
+// Route is the chain of entries tried in order, each attempt bounded by
+// AttemptTimeout. Alias names it in logs and errors.
 type Route struct {
 	Alias          string
 	AttemptTimeout time.Duration
@@ -68,6 +67,9 @@ func (e Entry) validate() error {
 	}
 	if e.MaxOutputTokens <= 0 {
 		errs = append(errs, fmt.Errorf("max_output_tokens: %w", ErrInvalidMaxOutputTokens))
+	}
+	if !e.Reasoning.Valid() {
+		errs = append(errs, fmt.Errorf("reasoning %q: %w", e.Reasoning, chat.ErrInvalidReasoning))
 	}
 	return errors.Join(errs...)
 }

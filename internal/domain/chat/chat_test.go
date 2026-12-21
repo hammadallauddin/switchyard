@@ -30,6 +30,7 @@ func TestRequest_Validate(t *testing.T) {
 		{name: "no messages", modify: func(r *Request) { r.Messages = nil }, wantErr: []error{ErrNoMessages}},
 		{name: "unknown role", modify: func(r *Request) { r.Messages[1].Role = "tool" }, wantErr: []error{ErrInvalidRole}},
 		{name: "negative max tokens", modify: func(r *Request) { r.MaxTokens = -1 }, wantErr: []error{ErrInvalidMaxTokens}},
+		{name: "unknown reasoning", modify: func(r *Request) { r.Reasoning = "lots" }, wantErr: []error{ErrInvalidReasoning}},
 		{
 			name:    "too many stops",
 			modify:  func(r *Request) { r.Stop = make([]string, MaxStopSequences+1) },

@@ -47,6 +47,10 @@ func TestRoute_Validate(t *testing.T) {
 			change: func(r *policy.Route) { r.Entries[0].Model = "" }, wantErr: policy.ErrMissingModel,
 			field: "entries[0]: model",
 		},
+		"bad reasoning": {
+			change: func(r *policy.Route) { r.Entries[1].Reasoning = "lots" }, wantErr: chat.ErrInvalidReasoning,
+			field: "entries[1]: reasoning",
+		},
 		"zero max output": {
 			change: func(r *policy.Route) { r.Entries[0].MaxOutputTokens = 0 }, wantErr: policy.ErrInvalidMaxOutputTokens,
 			field: "entries[0]: max_output_tokens",

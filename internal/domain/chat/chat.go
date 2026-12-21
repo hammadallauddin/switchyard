@@ -42,6 +42,7 @@ var (
 	ErrInvalidRole      = errors.New("role must be system, user or assistant")
 	ErrInvalidMaxTokens = errors.New("max tokens must not be negative")
 	ErrTooManyStops     = errors.New("too many stop sequences")
+	ErrInvalidReasoning = errors.New("reasoning must be minimal, low, medium or high")
 )
 
 // Role says who wrote a message.
@@ -99,6 +100,16 @@ type Chunk struct {
 	Err          error
 }
 
+// Valid reports whether r is one of the reasoning levels or the default.
+func (r Reasoning) Valid() bool {
+	switch r {
+	case ReasoningDefault, ReasoningMinimal, ReasoningLow, ReasoningMedium, ReasoningHigh:
+		return true
+	default:
+		return false
+	}
+}
+
 // valid reports whether r is one of the known roles.
 func (r Role) valid() bool {
 	return r == RoleSystem || r == RoleUser || r == RoleAssistant
@@ -118,6 +129,9 @@ func (r Request) Validate() error {
 	}
 	if r.MaxTokens < 0 {
 		errs = append(errs, fmt.Errorf("max_tokens %d: %w", r.MaxTokens, ErrInvalidMaxTokens))
+	}
+	if !r.Reasoning.Valid() {
+		errs = append(errs, fmt.Errorf("reasoning %q: %w", r.Reasoning, ErrInvalidReasoning))
 	}
 	if len(r.Stop) > MaxStopSequences {
 		errs = append(errs, fmt.Errorf("stop has %d, at most %d: %w", len(r.Stop), MaxStopSequences, ErrTooManyStops))
