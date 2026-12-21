@@ -81,11 +81,11 @@ type serverConfig struct {
 // providerConfig is one provider instance. The key is read from the
 // environment variable api_key_env names, never from this file.
 type providerConfig struct {
-	Name      string        `yaml:"name"`        // what routes refer to, e.g. gemini-primary
-	Type      string        `yaml:"type"`        // gemini, openai, openai_compatible or anthropic
-	BaseURL   string        `yaml:"base_url"`    // empty uses the provider's public endpoint
-	APIKeyEnv string        `yaml:"api_key_env"` // empty when the provider needs no key
-	Timeout   time.Duration `yaml:"timeout"`     // per call; streams: until the answer starts
+	Name    string        `yaml:"name"`        // what routes refer to, e.g. gemini-primary
+	Type    string        `yaml:"type"`        // gemini, openai, openai_compatible or anthropic
+	BaseURL string        `yaml:"base_url"`    // empty uses the provider's public endpoint
+	KeyVar  string        `yaml:"api_key_env"` // the env var holding the key (its name, never the key); empty when none
+	Timeout time.Duration `yaml:"timeout"`     // per call; streams: until the answer starts
 }
 
 // routingConfig tunes retries, backoff and breakers; zero values use the
@@ -210,9 +210,9 @@ func (c config) buildProviders(getenv func(string) string) (map[string]provider.
 	providers := make(map[string]provider.Provider, len(c.Providers))
 	for _, instance := range c.Providers {
 		var key platform.Secret
-		if instance.APIKeyEnv != "" {
+		if instance.KeyVar != "" {
 			var err error
-			if key, err = platform.LoadSecret(getenv, instance.APIKeyEnv); err != nil {
+			if key, err = platform.LoadSecret(getenv, instance.KeyVar); err != nil {
 				return nil, fmt.Errorf("provider %s: %w", instance.Name, err)
 			}
 		}
