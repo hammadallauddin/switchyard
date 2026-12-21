@@ -16,7 +16,11 @@ import (
 
 func newHandler(logs *bytes.Buffer, router *fakeRouter) http.Handler {
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
-	return rest.NewHandler(logger, platform.NewHealth(nil), rest.NewChatController(router, testRoute(), logger))
+	return rest.NewHandler(logger, rest.Controllers{
+		Health: rest.NewHealthController(platform.NewHealth(nil)),
+		Chat:   rest.NewChatController(router, testRoute(), logger),
+		Docs:   rest.NewDocsController(),
+	})
 }
 
 func serve(t *testing.T, handler http.Handler, method, path, body string) *httptest.ResponseRecorder {
@@ -96,7 +100,7 @@ func TestDocs_ServesTheSpecAndSwaggerUI(t *testing.T) {
 
 	spec := serve(t, handler, http.MethodGet, "/openapi.yaml", "")
 	assert.Equal(t, "application/yaml", spec.Header().Get("Content-Type"))
-	assert.Contains(t, spec.Body.String(), "openapi: 3.1.0")
+	assert.Contains(t, spec.Body.String(), `swagger: "2.0"`)
 
 	page := serve(t, handler, http.MethodGet, "/docs", "")
 	assert.Contains(t, page.Header().Get("Content-Type"), "text/html")

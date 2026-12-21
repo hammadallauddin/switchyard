@@ -53,11 +53,15 @@ func Run(ctx context.Context, logOutput io.Writer, args []string, getenv func(st
 		return err
 	}
 	route := cfg.route()
-	chatController := rest.NewChatController(routing.New(providers, cfg.routerOptions()), route, logger)
 	health := platform.NewHealth(nil)
+	controllers := rest.Controllers{
+		Health: rest.NewHealthController(health),
+		Chat:   rest.NewChatController(routing.New(providers, cfg.routerOptions()), route, logger),
+		Docs:   rest.NewDocsController(),
+	}
 	server := &http.Server{
 		Addr:              ":" + strconv.Itoa(cfg.Server.Port),
-		Handler:           rest.NewHandler(logger, health, chatController),
+		Handler:           rest.NewHandler(logger, controllers),
 		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
 	}
 	logger.Info("listening", slog.Int("port", cfg.Server.Port), slog.String("config", cfg.source),

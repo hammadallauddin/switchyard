@@ -49,6 +49,22 @@ func NewChatController(router completer, route policy.Route, log *slog.Logger) *
 }
 
 // chatCompletions answers POST /v1/chat/completions, streamed or not.
+//
+//	@Summary		Create a chat completion
+//	@Description	The configured model chain answers; "model" is ignored.
+//	@Description	stream=true answers with ChatCompletionChunk events, ending in [DONE].
+//	@Tags			chat
+//	@Accept			json
+//	@Produce		json
+//	@Produce		text/event-stream
+//	@Param			request	body		completionRequest	true	"the conversation"
+//	@Success		200		{object}	completionResponse
+//	@Header			200		{string}	X-Switchyard-Provider	"provider that answered"
+//	@Header			200		{string}	X-Request-ID			"request ID"
+//	@Failure		400		{object}	errorBody				"invalid request"
+//	@Failure		413		{object}	errorBody				"body over 4 MiB"
+//	@Failure		502		{object}	errorBody				"every provider failed"
+//	@Router			/v1/chat/completions [post]
 func (c *ChatController) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	var body completionRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&body); err != nil {

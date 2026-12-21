@@ -1,7 +1,16 @@
-// Package rest is the service's HTTP edge. rest.go lists every endpoint
-// the service serves, in one place; each endpoint's handler lives in a
-// controller file (chat_controller.go, docs_controller.go), and the JSON
-// shapes in wire.go.
+//	@title			Switchyard API
+//	@version		1.0
+//	@description	OpenAI-compatible LLM gateway with retries and provider fallback.
+//	@license.name	Apache-2.0
+//	@BasePath		/
+
+// Package rest is the service's HTTP edge.
+//
+//   - rest.go: the route table, every endpoint in one place;
+//   - <name>_controller.go: one controller per area, its handlers documented
+//     with swag comments (make docs turns them into api/openapi);
+//   - wire.go: the JSON shapes (DTOs) and their mapping to the domain;
+//   - errors.go: the error shape and codes.
 package rest
 
 import (
@@ -13,42 +22,52 @@ import (
 	"github.com/hammadallauddin/switchyard/internal/platform"
 )
 
-const (
-	// pathHealth answers while the process is alive.
-	pathHealth = "/health"
-	// pathReady answers while the service can take traffic.
-	pathReady = "/ready"
-	// headerRequestID carries the request's ID, taken from the client when
-	// it sends a sensible one.
-	headerRequestID = "X-Request-ID"
-)
+// headerRequestID carries the request's ID, taken from the client when it
+// sends a sensible one.
+const headerRequestID = "X-Request-ID"
 
-// The endpoints, as "METHOD /path"; api/openapi/switchyard.yaml documents
-// the same list, and a test keeps the two in step.
-const (
-	routeHealth = "GET " + pathHealth
-	routeReady  = "GET " + pathReady
-	routeChat   = "POST /v1/chat/completions"
-	routeSpec   = "GET /openapi.yaml"
-	routeDocs   = "GET /docs"
-)
-
-// NewHandler returns the service's HTTP handler: every endpoint, wrapped in
-// request IDs and the access log. Health checks are served but not logged,
-// since probes call them every few seconds.
-func NewHandler(logger *slog.Logger, health http.Handler, chatController *ChatController) http.Handler {
-	mux := http.NewServeMux()
-	mux.Handle(routeHealth, health)
-	mux.Handle(routeReady, health)
-	mux.HandleFunc(routeChat, chatController.chatCompletions)
-	mux.HandleFunc(routeSpec, spec)
-	mux.HandleFunc(routeDocs, docs)
-	return withRequestID(platform.AccessLog(logger, pathHealth, pathReady)(mux))
+// Controllers holds every controller the route table calls. A new
+// controller is a new field here, built in cmd/service.
+type Controllers struct {
+	Health *HealthController
+	Chat   *ChatController
+	Docs   *DocsController
 }
 
-// endpoints lists every route NewHandler registers.
-func endpoints() []string {
-	return []string{routeHealth, routeReady, routeChat, routeSpec, routeDocs}
+// route is one endpoint: a method and path, and the controller function
+// that answers it. Quiet routes are left out of the access log (probes
+// call them every few seconds).
+type route struct {
+	Method  string
+	Path    string
+	Handler http.HandlerFunc
+	Quiet   bool
+}
+
+// NewHandler returns the service's HTTP handler: every route in the table,
+// wrapped in request IDs and the access log.
+func NewHandler(logger *slog.Logger, controllers Controllers) http.Handler {
+	mux := http.NewServeMux()
+	var quiet []string
+	for _, r := range routes(controllers) {
+		mux.HandleFunc(r.Method+" "+r.Path, r.Handler)
+		if r.Quiet {
+			quiet = append(quiet, r.Path)
+		}
+	}
+	return withRequestID(platform.AccessLog(logger, quiet...)(mux))
+}
+
+// routes is the route table: to add an endpoint, add a line here and the
+// controller function it names (with its swag comment), then run make docs.
+func routes(c Controllers) []route { //nolint:varnamelen // c is read once per line of the table
+	return []route{
+		{Method: http.MethodGet, Path: "/health", Handler: c.Health.live, Quiet: true},
+		{Method: http.MethodGet, Path: "/ready", Handler: c.Health.ready, Quiet: true},
+		{Method: http.MethodPost, Path: "/v1/chat/completions", Handler: c.Chat.chatCompletions},
+		{Method: http.MethodGet, Path: "/openapi.yaml", Handler: c.Docs.spec},
+		{Method: http.MethodGet, Path: "/docs", Handler: c.Docs.swaggerUI},
+	}
 }
 
 // withRequestID gives every request an X-Request-ID, echoed in the

@@ -12,8 +12,9 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// TestOpenAPI_RoutesMatchSpec keeps api/openapi/switchyard.yaml and the
-// served endpoints in step: each is a "METHOD /path" in both or neither.
+// TestOpenAPI_RoutesMatchSpec keeps the generated api/openapi/switchyard.yaml
+// and the route table in step: each "METHOD /path" is in both or neither.
+// When it fails, a route has no swag comment, or make docs was not run.
 func TestOpenAPI_RoutesMatchSpec(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "api", "openapi", "switchyard.yaml"))
@@ -29,7 +30,11 @@ func TestOpenAPI_RoutesMatchSpec(t *testing.T) {
 			documented = append(documented, strings.ToUpper(method)+" "+path)
 		}
 	}
-	served := endpoints()
+	table := routes(Controllers{})
+	served := make([]string, 0, len(table))
+	for _, r := range table {
+		served = append(served, r.Method+" "+r.Path)
+	}
 	slices.Sort(documented)
 	slices.Sort(served)
 	assert.Equal(t, served, documented)

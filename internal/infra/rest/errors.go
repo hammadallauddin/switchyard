@@ -23,16 +23,20 @@ const (
 	typeServer         = "server_error"
 )
 
+// errorBody is every error answer, in OpenAI's shape.
 type errorBody struct {
 	Error wireError `json:"error"`
-}
+} //	@name	ErrorResponse
 
+// wireError says what went wrong.
 type wireError struct {
-	Message  string        `json:"message"`
-	Type     string        `json:"type"`
-	Code     string        `json:"code"`
+	Message string `json:"message"`
+	Type    string `enums:"invalid_request_error,upstream_error,server_error" json:"type"`
+	// invalid_request, request_too_large, upstream_unavailable, upstream_rejected, upstream_error or internal_error.
+	Code string `json:"code"`
+	// Every provider tried, when they all failed.
 	Attempts []wireAttempt `json:"attempts,omitempty"`
-}
+} //	@name	Error
 
 // wireAttempt tells the client which providers were tried and why each failed.
 type wireAttempt struct {
@@ -40,7 +44,7 @@ type wireAttempt struct {
 	Model    string `json:"model"`
 	Status   int    `json:"status,omitempty"`
 	Error    string `json:"error"`
-}
+} //	@name	Attempt
 
 // writeError writes an error response in OpenAI's shape.
 func writeError(w http.ResponseWriter, status int, code, message string) {
