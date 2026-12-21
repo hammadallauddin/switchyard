@@ -11,8 +11,18 @@
 # Secrets: none yet. Later blocks name the env var that holds a secret,
 #   never the value.
 
+service:
+  # Name in every log line (and later in metrics and traces).
+  name: switchyard
+
+log:
+  # debug, info, warn or error.
+  level: info
+
 server:
   # Port to serve on inside the container.
   port: 8080
+  # How long a client may take to send its request headers.
+  read_header_timeout: 5s
   # How long in-flight requests get to finish on shutdown (SIGTERM).
   drain_timeout: 10s

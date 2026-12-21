@@ -5,8 +5,10 @@
 package main_test
 
 import (
+	"bytes"
 	"context"
-	"log/slog"
+	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -45,8 +47,6 @@ func writeConfig(t *testing.T, content string) string {
 	return path
 }
 
-func quietLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
-
 func noEnv(string) string { return "" }
 
 func status(t *testing.T, url string) int {
@@ -67,7 +67,7 @@ func runUntilHealthy(t *testing.T, port, path string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- main.Run(ctx, quietLogger(), []string{"-config", path}, noEnv) }()
+	go func() { done <- main.Run(ctx, io.Discard, []string{"-config", path}, noEnv) }()
 	baseURL := "http://127.0.0.1:" + port
 
 	require.Eventually(t, func() bool { return status(t, baseURL+"/healthz") == http.StatusOK }, waitFor, tick)
@@ -107,7 +107,32 @@ func TestE2E_LocalConfigIsValid(t *testing.T) {
 func TestE2E_ServesWithAWrittenConfig(t *testing.T) {
 	t.Parallel()
 	port := freePort(t)
-	runUntilHealthy(t, port, writeConfig(t, "server:\n  port: "+port+"\n  drain_timeout: 1s\n"))
+	runUntilHealthy(t, port, writeConfig(t, minimalConfig(port)))
+}
+
+// minimalConfig has every required setting.
+func minimalConfig(port string) string {
+	return "service:\n  name: switchyard-e2e\nserver:\n  port: " + port + "\n  drain_timeout: 1s\n"
+}
+
+func TestE2E_LogsWithTheConfiguredName(t *testing.T) {
+	t.Parallel()
+	port := freePort(t)
+	var logs bytes.Buffer
+	args := []string{"-config", writeConfig(t, minimalConfig(port))}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- main.Run(ctx, &logs, args, noEnv) }()
+	healthy := func() bool { return status(t, "http://127.0.0.1:"+port+"/healthz") == http.StatusOK }
+	require.Eventually(t, healthy, waitFor, tick)
+	cancel()
+	require.NoError(t, <-done)
+
+	first, _, _ := bytes.Cut(logs.Bytes(), []byte("\n")) // read only after Run returned
+	var line map[string]any
+	require.NoError(t, json.Unmarshal(first, &line))
+	assert.Equal(t, "switchyard-e2e", line["service"])
+	assert.Equal(t, "listening", line["msg"])
 }
 
 func TestE2E_RejectsBadConfig(t *testing.T) {
@@ -118,18 +143,21 @@ func TestE2E_RejectsBadConfig(t *testing.T) {
 		wantErr string
 	}{
 		"missing file":    {args: []string{"-config", filepath.Join(t.TempDir(), "absent.yaml")}, wantErr: "read config"},
-		"unknown key":     {args: configFile("server:\n  port: 8080\n  listen: :80\n"), wantErr: "listen"},
-		"every failure":   {args: configFile("server:\n  drain_timeout: -1s\n"), wantErr: "server.drain_timeout"},
+		"unknown key":     {args: configFile(minimalConfig("8080") + "  listen: :80\n"), wantErr: "listen"},
+		"bad drain":       {args: configFile("server:\n  drain_timeout: -1s\n"), wantErr: "server.drain_timeout"},
+		"bad header wait": {args: configFile("server:\n  read_header_timeout: -1s\n"), wantErr: "server.read_header_timeout"},
 		"no port":         {args: configFile("server:\n  drain_timeout: 1s\n"), wantErr: "server.port"},
 		"port too high":   {args: configFile("server:\n  port: 70000\n"), wantErr: "server.port"},
+		"no name":         {args: configFile("server:\n  port: 8080\n"), wantErr: "service.name"},
+		"bad level":       {args: configFile(minimalConfig("8080") + "log:\n  level: loud\n"), wantErr: "log.level"},
 		"unknown flag":    {args: []string{"-port", "80"}, wantErr: "parse flags"},
-		"stray argument":  {args: append(configFile("server:\n  port: 8080\n"), "extra"), wantErr: "unexpected arguments"},
+		"stray argument":  {args: append(configFile(minimalConfig("8080")), "extra"), wantErr: "unexpected arguments"},
 		"profile default": {args: nil, wantErr: "resources/config/configuration-local.yaml"},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			err := main.Run(t.Context(), quietLogger(), tc.args, noEnv)
+			err := main.Run(t.Context(), io.Discard, tc.args, noEnv)
 			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}

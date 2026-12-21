@@ -3,7 +3,6 @@ package platform
 import (
 	"io"
 	"log/slog"
-	"os"
 	"slices"
 	"strings"
 	"unicode"
@@ -15,13 +14,10 @@ func sensitiveWords() []string {
 	return []string{"authorization", "apikey", "passwd", "password", "secret", "token"}
 }
 
-// NewLogger returns a redacting JSON logger on stdout tagged with service and
-// version; extra handlers (e.g. OpenTelemetry) get every record too.
-func NewLogger(service, version, level string, extra ...slog.Handler) *slog.Logger {
-	return buildLogger(os.Stdout, service, version, level, extra...)
-}
-
-func buildLogger(w io.Writer, service, version, level string, extra ...slog.Handler) *slog.Logger {
+// NewLogger returns a redacting JSON logger writing to w (stdout in
+// production) tagged with service and version; extra handlers (e.g.
+// OpenTelemetry) get every record too.
+func NewLogger(w io.Writer, service, version, level string, extra ...slog.Handler) *slog.Logger {
 	opts := &slog.HandlerOptions{Level: parseLevel(level), ReplaceAttr: redact}
 	var handler slog.Handler = slog.NewJSONHandler(w, opts)
 	if len(extra) > 0 {

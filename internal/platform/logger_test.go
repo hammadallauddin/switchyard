@@ -14,7 +14,7 @@ import (
 
 // newLogger builds a gateway logger that writes to w, so tests can read it.
 func newLogger(w io.Writer, level string) *slog.Logger {
-	return buildLogger(w, "gateway", "dev", level)
+	return NewLogger(w, "gateway", "dev", level)
 }
 
 func decodeLines(t *testing.T, buf *bytes.Buffer) []map[string]any {
@@ -34,7 +34,7 @@ func decodeLines(t *testing.T, buf *bytes.Buffer) []map[string]any {
 func TestLogger_AddsServiceAndVersion(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
-	buildLogger(&buf, "gateway", "1.2.3", "info").Info("started")
+	NewLogger(&buf, "gateway", "1.2.3", "info").Info("started")
 	line := decodeLines(t, &buf)[0]
 	assert.Equal(t, "gateway", line["service"])
 	assert.Equal(t, "1.2.3", line["version"])
@@ -114,6 +114,6 @@ func TestParseLevel_DefaultsToInfo(t *testing.T) {
 func TestNewLogger_FansOutToExtraHandlers(t *testing.T) {
 	t.Parallel()
 	var extra bytes.Buffer
-	NewLogger("gateway", "dev", "info", slog.NewJSONHandler(&extra, nil)).Info("hello")
+	NewLogger(io.Discard, "gateway", "dev", "info", slog.NewJSONHandler(&extra, nil)).Info("hello")
 	assert.Contains(t, extra.String(), "hello")
 }
