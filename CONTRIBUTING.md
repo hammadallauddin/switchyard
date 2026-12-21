@@ -66,6 +66,8 @@ tests/                         system e2e scenarios, benchmarks, load tests
 
 Imports point inward only: `cmd → infra / integrations → app → domain`. The domain never imports the outer layers.
 
+Step-by-step recipes for adding an endpoint, a domain concept, a use case, a provider, a config setting or a database table: [docs/adding-code.md](docs/adding-code.md).
+
 ## 4. Tests
 
 | Kind | Where | Build tag |

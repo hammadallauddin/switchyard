@@ -1,0 +1,110 @@
+# Adding code
+
+Short recipes for the common changes. Each lists the files to touch, in order.
+Run `make all` before you push; it fails if a step is missed.
+
+Imports point inward only: `cmd → infra / integrations → app → domain`.
+
+## An endpoint
+
+1. **DTOs** in `internal/infra/rest/wire.go`: the request and response
+   structs with `json` tags, a comment on each field (it becomes the field's
+   description in Swagger), and `} // @name PublicName` after the struct.
+   Add a `toDomain()`-style method that maps the request to the domain type
+   and names the field when something is wrong.
+2. **Handler** in the area's controller, `internal/infra/rest/<area>_controller.go`
+   (a new area gets a new file with a `<Area>Controller` struct and a
+   `New<Area>Controller` constructor). Decode, call the app service,
+   write the answer with `writeJSON` or `writeError`. Above it, a short swag
+   comment:
+
+   ```go
+   // getTeam answers GET /v1/teams/{id}.
+   //
+   //	@Summary	Get a team
+   //	@Tags		teams
+   //	@Produce	json
+   //	@Param		id	path		string	true	"team ID"
+   //	@Success	200	{object}	teamResponse
+   //	@Failure	404	{object}	errorBody
+   //	@Router		/v1/teams/{id} [get]
+   func (c *TeamController) getTeam(w http.ResponseWriter, r *http.Request) {
+   ```
+
+3. **Route**: one line in the table in `internal/infra/rest/rest.go`:
+
+   ```go
+   {Method: http.MethodGet, Path: "/v1/teams/{id}", Handler: c.Teams.getTeam},
+   ```
+
+   A new controller also gets a field in `rest.Controllers` and is built in
+   `cmd/service/main.go`.
+4. **Docs**: `make docs` regenerates `api/openapi/switchyard.yaml` and
+   `.json`. Never edit those by hand. The spec test fails if a route has no
+   swag comment.
+5. **Tests**: a handler test in `<area>_controller_test.go` with a fake of
+   the service, and a stage in `tests/acceptance` if a client would notice
+   the endpoint.
+
+## A domain concept
+
+`internal/domain/<context>/<concept>.go`: types, their rules, and errors.
+
+- Standard library only: no I/O, no `context`, no struct tags, no logging.
+- A constructor (`NewBudget(...) (Budget, error)`) or a `Validate()` keeps
+  invalid values out; errors are package-level `var ErrX = errors.New(...)`.
+- Plain table-driven tests, no fakes needed. Aim for 100% coverage.
+
+## A use case (app service)
+
+`internal/app/<usecase>/<usecase>.go`.
+
+- It coordinates domain rules and I/O. It **declares the small interfaces it
+  needs** (a repository, a provider), next to where it uses them.
+- Constructor `New(deps..., opts Options) *Service` (like `routing.New`). Every tunable value goes
+  in `Options`, and from there into the config.
+- Tests use hand-written fakes of those interfaces.
+
+## An LLM provider
+
+`internal/integrations/<provider>/`: `<provider>.go` (the `provider.Provider`
+methods), `wire.go` (its JSON shapes), `stream.go` (its stream format).
+
+1. Map the provider's errors to `*provider.Error` (status, `Retryable`,
+   `RetryAfter`), so the router knows whether to retry, fall back or give up.
+2. Give the package a `Register(factory)` function and call it in
+   `buildProviders` in `cmd/service/config.go`.
+3. Tests run against `httptest`; add its API to `internal/mock/llm` if the
+   e2e spec should cover it.
+
+## A config setting
+
+1. A field in the right block of `cmd/service/config.go`, with a default if
+   it has one and a check in `validate()`.
+2. The same key, with a comment, in every `resources/config/configuration-<profile>.yaml`.
+3. A secret is never a value in the file: the file names an environment
+   variable (`api_key_env: GEMINI_API_KEY`), read with `platform.LoadSecret`.
+
+## A database table, query and repository
+
+The database arrives in Phase 4 with goose (migrations) and sqlc (query code).
+When it does:
+
+1. **Migration**: `resources/database/<db>/migrations/NNNN_<what>.sql`, the next
+   number, with `-- +goose Up` and `-- +goose Down` sections. Never edit one
+   that is merged; add a new one.
+2. **Queries**: plain SQL in `resources/database/<db>/queries/<table>.sql`,
+   each named for sqlc (`-- name: GetTeam :one`). `make generate` writes the
+   Go code into `internal/infra/postgres/<db>/<db>db`; never edit it.
+3. **Repository**: `internal/infra/postgres/<db>/<table>.go`. It wraps the
+   generated queries, maps rows to domain types, and satisfies the interface
+   the use case declared:
+
+   ```go
+   var _ teams.Repository = (*TeamRepository)(nil)
+   ```
+
+   Not-found becomes the domain's `ErrNotFound`; a database error never
+   leaves the package unwrapped.
+4. **Tests**: an integration test (build tag `integration`) against a real
+   Postgres from Testcontainers, with the real migrations.

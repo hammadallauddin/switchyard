@@ -16,9 +16,10 @@
 
 | Built | Not built yet |
 |---|---|
-| `internal/platform`: config loading, secrets that never print, structured logging with redaction, health checks, graceful HTTP shutdown | Gateway, control plane, ledger, console |
-| Provider layer: a provider-neutral chat model, a provider factory, and Gemini, OpenAI-compatible and Anthropic adapters, each answering whole or streamed | Failover routing, the gateway's HTTP API |
-| The service binary (`cmd/service`): health checks, access log, graceful shutdown, one config file per profile; a mock LLM provider for tests, with fault injection; the Dockerfile | Docker Compose stack, observability stack, load and chaos tests |
+| `internal/platform`: config loading, secrets that never print, structured logging with redaction, health checks, graceful HTTP shutdown | Control plane, ledger, console |
+| Provider layer: a provider-neutral chat model, a provider factory, and Gemini, OpenAI-compatible and Anthropic adapters, each answering whole or streamed | Per-team routes, budgets and rate limits |
+| The gateway: OpenAI-compatible `/v1/chat/completions` (whole or streamed) over one model chain, with retries, backoff, fallback and circuit breakers; Swagger docs generated from code | Docker Compose stack, observability stack, load and chaos tests |
+| The service binary (`cmd/service`): one config file per profile, a mock LLM provider with fault injection, e2e and YAML acceptance tests, a 17 MB image, Render staging | |
 | CI: lint, unit and e2e tests, SonarQube quality gate (≥ 80% coverage), image, secret, dependency and code security scans | |
 
 ## Why Switchyard
@@ -111,15 +112,25 @@ git clone git@github.com:hammadallauddin/switchyard.git
 cd switchyard
 make all
 
-# Run it locally, in Docker, with the local profile:
-docker build -t switchyard .
-docker run --rm -p 8080:8080 switchyard
-curl localhost:8080/health
+# Run it locally, in Docker, with the local profile.
+# .env (git-ignored) holds GEMINI_API_KEY=<your key>; Gemini's free tier is enough.
+make docker run
 ```
+
+Then call it like the OpenAI API (the `model` field is optional and ignored):
+
+```sh
+curl localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"Hello!"}]}'
+```
+
+The API docs are at <http://localhost:8080/docs> (Swagger UI). They are generated from the comments on the handlers: `make docs` writes `api/openapi/switchyard.yaml` and `.json`.
 
 ### Configuration
 
-The project has **one config file per profile** in `resources/config/`: `configuration-local.yaml` (a developer machine, running in Docker; the default) and `configuration-test.yaml` (the e2e tests). `staging` and `prod` come with a deployment target. Each file holds every setting of the service, in blocks such as `server:`, and says at the top which environment it is for. `PROFILE` picks the file; `-config <path>` overrides it. Unknown keys are errors, and the service logs which file it loaded. Files name the env var that holds a secret, never the secret.
+The project has **one config file per profile** in `resources/config/`: `configuration-local.yaml` (a developer machine, running in Docker; the default), `configuration-staging.yaml` (Render) and `configuration-test.yaml` (the e2e tests). Each file holds every setting of the service, in blocks such as `server:`, and says at the top which environment it is for. `PROFILE` picks the file; `-config <path>` overrides it. Unknown keys are errors, and the service logs which file it loaded. Files name the env var that holds a secret, never the secret.
+
+The `model:` block is the one chain of provider/model pairs every AI request tries, in order. The local and staging profiles use two free Gemini models with one key.
 
 ### Secrets
 
@@ -138,20 +149,24 @@ Secrets (provider API keys, later database passwords) never go in config files, 
 | Lint | `make lint` | no |
 | Unit | `make test` | no |
 | Integration | `make test-integration` | yes |
-| End to end | `make test-e2e` | yes |
+| End to end (the service against the mock provider) | `make test-e2e` | no |
+| Acceptance (YAML, pytest + Tavern) against a running service | `make test-acceptance ENV=local` or `ENV=staging` | yes |
 | Coverage (fails under 80%) | `make cover` | no |
 | Everything a PR needs (all of the above that don't need Docker) | `make all` | no |
 | Unit tests with the race detector, in a container | `docker build --target tests .` | yes |
 
-The race detector needs a C compiler. CI on Linux always runs with `-race`; on Windows without a compiler, `make test` runs without it and says so, and the Docker `tests` stage gives the same race-checked run on any machine.
+`make test RACE=-race` turns on the race detector, which needs a C compiler; CI always uses it, and the Docker `tests` stage runs it on any machine.
 
 ## Project structure
 
 ```text
 cmd/service/                     the one Switchyard binary (main.go wiring, main_test.go end-to-end spec)
+api/openapi/                     the generated API docs (make docs), embedded in the binary
 internal/domain/chat/            provider-neutral chat request, response, stream chunk and token usage
+internal/domain/policy/          the model chain (route) and its rules
+internal/app/routing/            the router: retries, backoff, fallback, circuit breakers
 internal/app/provider/           the Provider port, its error classification and the provider factory
-internal/infra/rest/             the HTTP edge: rest.go lists every endpoint the service serves
+internal/infra/rest/             the HTTP edge: the route table in rest.go, one controller per area
 internal/infra/sse/              server-sent events: reader for provider streams, writer for clients
 internal/integrations/anthropic/ Anthropic Messages adapter
 internal/integrations/gemini/    Google Gemini adapter
@@ -159,10 +174,17 @@ internal/integrations/openaicompat/  OpenAI and OpenAI-compatible adapter
 internal/mock/llm/               the stand-in provider: fake APIs, request counts, fault injection (mock servers live under internal/mock/)
 internal/platform/               shared plumbing: config, secrets, logging, health, graceful shutdown
 resources/config/                one config file per profile: configuration-<profile>.yaml
-Dockerfile                       the Switchyard image (build, tests, run stages)
+tests/acceptance/                YAML acceptance tests and their per-environment configs
+docs/adding-code.md              recipes: adding an endpoint, a domain concept, a provider, a table
+Dockerfile                       the Switchyard image (build, tests, run stages; about 17 MB)
+render.yaml                      the staging deployment on Render
 ```
 
 New code follows the layered layout in [CONTRIBUTING.md](CONTRIBUTING.md#3-where-code-goes); folders are added when the first code needs them.
+
+## Staging
+
+Staging runs on [Render](https://render.com) from `render.yaml`: in the dashboard, **New → Blueprint**, pick this repository, and set `GEMINI_API_KEY` when asked. Render deploys `main` on every merge and checks `/health`. Free instances sleep when idle, so the first request takes up to a minute. Point `tests/acceptance/config/configuration-staging.yaml` at the service's URL and run `make test-acceptance ENV=staging`.
 
 ## Security
 
