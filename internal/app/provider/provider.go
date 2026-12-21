@@ -18,10 +18,6 @@ import (
 	"github.com/hammadallauddin/switchyard/internal/domain/chat"
 )
 
-// ErrStreamingUnsupported is returned by Stream until streaming lands in
-// Phase 2.
-var ErrStreamingUnsupported = errors.New("streaming is not supported yet")
-
 // Provider is one configured provider instance, such as "gemini-primary".
 // Errors from Chat and Stream are *Error, so callers can read Retryable.
 type Provider interface {

@@ -27,7 +27,7 @@ func (f *fakeProvider) Chat(context.Context, chat.Request) (chat.Response, error
 }
 
 func (f *fakeProvider) Stream(context.Context, chat.Request) (<-chan chat.Chunk, error) {
-	return nil, ErrStreamingUnsupported
+	return nil, nil //nolint:nilnil // the factory tests never stream
 }
 
 func newFake(config Config, client *http.Client) (Provider, error) {

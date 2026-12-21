@@ -1,4 +1,5 @@
-// Package anthropic adapts Anthropic's Messages API to the provider port.
+// Package anthropic adapts Anthropic's Messages API, plain and streamed, to
+// the provider port.
 // System messages become the top-level system field, the reasoning level
 // becomes output_config.effort, and max_tokens is always sent because the
 // API requires it. It speaks API version 2026-10-21, which rejects
@@ -108,11 +109,6 @@ func (c *Client) Chat(ctx context.Context, request chat.Request) (chat.Response,
 		return chat.Response{}, provider.Classify(c.name, fmt.Errorf("decode response: %w", err))
 	}
 	return fromWire(body, request.Model), nil
-}
-
-// Stream is added with the streaming support.
-func (c *Client) Stream(context.Context, chat.Request) (<-chan chat.Chunk, error) {
-	return nil, provider.ErrStreamingUnsupported
 }
 
 // post sends body to the Messages endpoint.
