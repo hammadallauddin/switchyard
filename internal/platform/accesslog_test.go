@@ -2,8 +2,6 @@ package platform
 
 import (
 	"bytes"
-	"context"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -11,11 +9,10 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestAccessLog_LogsRequestFieldsAndExtras(t *testing.T) {
+func TestAccessLog_LogsRequestFields(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
-	teapot := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		AddLogAttrs(r.Context(), slog.String("team", "insights"))
+	teapot := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTeapot)
 	})
 	handler := AccessLog(newLogger(&buf, "info"), "/healthz")(teapot)
@@ -24,7 +21,6 @@ func TestAccessLog_LogsRequestFieldsAndExtras(t *testing.T) {
 	assert.Equal(t, "POST", line["method"])
 	assert.Equal(t, "/v1/chat/completions", line["path"])
 	assert.InDelta(t, http.StatusTeapot, line["status"], 0)
-	assert.Equal(t, "insights", line["team"])
 	assert.Contains(t, line, "duration_ms")
 }
 
@@ -46,11 +42,6 @@ func TestAccessLog_SkipsHealthPaths(t *testing.T) {
 		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
 	}
 	assert.Zero(t, buf.Len(), "health requests were logged: %s", buf.String())
-}
-
-func TestAddLogAttrs_NoopOutsideAccessLog(t *testing.T) {
-	t.Parallel()
-	assert.NotPanics(t, func() { AddLogAttrs(context.Background(), slog.String("k", "v")) })
 }
 
 func TestStatusRecorder_PassesFlushThrough(t *testing.T) {

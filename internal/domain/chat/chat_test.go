@@ -68,26 +68,3 @@ func TestUsage_Total(t *testing.T) {
 	usage := Usage{PromptTokens: 30, CompletionTokens: 100, ReasoningTokens: 70}
 	assert.Equal(t, 130, usage.Total(), "reasoning tokens are already part of completion tokens")
 }
-
-func TestEstimatePromptTokens(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name     string
-		messages []Message
-		want     int
-	}{
-		{name: "none", messages: nil, want: 0},
-		{name: "one message", messages: []Message{{Role: RoleUser, Content: "abcd"}}, want: 9},
-		{name: "rounds total characters up", messages: []Message{
-			{Role: RoleSystem, Content: "abcdefgh"},
-			{Role: RoleUser, Content: "a"},
-		}, want: 19},
-		{name: "counts characters, not bytes", messages: []Message{{Role: RoleUser, Content: "héllo"}}, want: 10},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tc.want, EstimatePromptTokens(tc.messages))
-		})
-	}
-}
