@@ -1,13 +1,16 @@
 package openaicompat
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -234,4 +237,151 @@ func TestStream_NotSupportedYet(t *testing.T) {
 	client, _ := fakeServer(t, TypeOpenAI, testKey)
 	_, err := client.Stream(t.Context(), sayHi())
 	require.ErrorIs(t, err, provider.ErrStreamingUnsupported)
+}
+
+// replyWith starts a server that answers every request with status, the
+// given headers and body, and returns an openai client for it.
+func replyWith(t *testing.T, status int, headers map[string]string, body string) *Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		for name, value := range headers {
+			w.Header().Set(name, value)
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(server.Close)
+	return clientFor(t, server.URL, 0)
+}
+
+// clientFor returns an openai client for the server at baseURL.
+func clientFor(t *testing.T, baseURL string, timeout time.Duration) *Client {
+	t.Helper()
+	config := provider.Config{Name: "openai", Type: TypeOpenAI, BaseURL: baseURL, APIKey: testKey, Timeout: timeout}
+	client, err := New(config, &http.Client{})
+	require.NoError(t, err)
+	return client
+}
+
+// requireProviderError asserts err is a *provider.Error and returns it.
+func requireProviderError(t *testing.T, err error) *provider.Error {
+	t.Helper()
+	var providerErr *provider.Error
+	require.ErrorAs(t, err, &providerErr)
+	assert.Equal(t, "openai", providerErr.Provider)
+	return providerErr
+}
+
+// hangingServer never answers until the request is cancelled.
+func hangingServer(t *testing.T) string {
+	t.Helper()
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(func() { close(release); server.Close() })
+	return server.URL
+}
+
+func TestChat_503Retryable(t *testing.T) {
+	t.Parallel()
+	client := replyWith(t, http.StatusServiceUnavailable, map[string]string{"Retry-After": "7"},
+		`{"error": {"message": "The server is overloaded", "type": "server_error", "code": null}}`)
+
+	_, err := client.Chat(t.Context(), sayHi())
+
+	providerErr := requireProviderError(t, err)
+	assert.Equal(t, http.StatusServiceUnavailable, providerErr.Status)
+	assert.True(t, providerErr.Retryable)
+	assert.Equal(t, 7*time.Second, providerErr.RetryAfter)
+	require.ErrorContains(t, err, "server_error: The server is overloaded")
+}
+
+func TestChat_401NotRetryable(t *testing.T) {
+	t.Parallel()
+	client := replyWith(t, http.StatusUnauthorized, nil,
+		`{"error": {"message": "Incorrect API key provided", "type": "invalid_request_error", "code": "invalid_api_key"}}`)
+
+	_, err := client.Chat(t.Context(), sayHi())
+
+	providerErr := requireProviderError(t, err)
+	assert.Equal(t, http.StatusUnauthorized, providerErr.Status)
+	assert.False(t, providerErr.Retryable)
+	require.ErrorContains(t, err, "Incorrect API key provided")
+}
+
+func TestChat_ErrorWithoutJSONBody(t *testing.T) {
+	t.Parallel()
+	client := replyWith(t, http.StatusBadGateway, nil, "<html>bad gateway</html>")
+
+	_, err := client.Chat(t.Context(), sayHi())
+
+	providerErr := requireProviderError(t, err)
+	assert.True(t, providerErr.Retryable)
+	assert.EqualError(t, providerErr.Err, "openai api error: Bad Gateway")
+}
+
+func TestChat_MalformedSuccessBodyNotRetryable(t *testing.T) {
+	t.Parallel()
+	client := replyWith(t, http.StatusOK, nil, `{"choices": "not a list"}`)
+
+	_, err := client.Chat(t.Context(), sayHi())
+
+	assert.False(t, requireProviderError(t, err).Retryable)
+}
+
+func TestChat_ContextCanceled(t *testing.T) {
+	t.Parallel()
+	client := clientFor(t, hangingServer(t), 0)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := client.Chat(ctx, sayHi())
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.False(t, requireProviderError(t, err).Retryable)
+}
+
+func TestChat_TimeoutRetryable(t *testing.T) {
+	t.Parallel()
+	client := clientFor(t, hangingServer(t), time.Millisecond)
+
+	_, err := client.Chat(t.Context(), sayHi())
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.True(t, requireProviderError(t, err).Retryable)
+}
+
+func TestChat_ConnectionRefusedRetryable(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.NotFoundHandler())
+	baseURL := server.URL
+	server.Close() // nothing listens there any more
+
+	_, err := clientFor(t, baseURL, 0).Chat(t.Context(), sayHi())
+
+	assert.True(t, requireProviderError(t, err).Retryable)
+}
+
+func TestChat_UnencodableRequestNotRetryable(t *testing.T) {
+	t.Parallel()
+	request := sayHi()
+	notANumber := math.NaN()
+	request.Temperature = &notANumber
+
+	_, err := clientFor(t, "http://unused", 0).Chat(t.Context(), request)
+
+	assert.False(t, requireProviderError(t, err).Retryable)
+	require.ErrorContains(t, err, "encode request")
+}
+
+func TestChat_InvalidBaseURLNotRetryable(t *testing.T) {
+	t.Parallel()
+	_, err := clientFor(t, "http://bad host", 0).Chat(t.Context(), sayHi())
+
+	assert.False(t, requireProviderError(t, err).Retryable)
+	require.ErrorContains(t, err, "build request")
 }

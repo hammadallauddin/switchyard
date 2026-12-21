@@ -43,6 +43,15 @@ type usage struct {
 	} `json:"completion_tokens_details"`
 }
 
+// errorResponse is the body of a failed call. Compatible servers vary, so
+// only the message and type are read.
+type errorResponse struct {
+	Error struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+	} `json:"error"`
+}
+
 // toWire translates a chat request. Only OpenAI itself gets
 // max_completion_tokens and reasoning_effort; other servers get max_tokens
 // and no reasoning field, which many of them would reject.

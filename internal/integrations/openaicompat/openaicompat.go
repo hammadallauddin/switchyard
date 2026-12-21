@@ -33,6 +33,8 @@ const (
 	completionsPath = "/chat/completions"
 	// maxResponseBytes bounds how much of a response body is read.
 	maxResponseBytes = 10 << 20
+	// maxErrorBytes bounds how much of an error body is read.
+	maxErrorBytes = 64 << 10
 )
 
 var (
@@ -151,12 +153,24 @@ func (c *Client) send(ctx context.Context, body chatRequest) (*http.Response, er
 	return response, nil
 }
 
-// statusError turns a non-200 response into a *provider.Error.
+// statusError turns a non-200 response into a *provider.Error with the
+// server's error type and message and the Retry-After wait.
 func (c *Client) statusError(response *http.Response) error {
+	var body errorResponse
+	// A body that isn't JSON (e.g. from a proxy) still leaves the status.
+	_ = json.NewDecoder(io.LimitReader(response.Body, maxErrorBytes)).Decode(&body)
+	detail := body.Error.Type
+	if detail == "" {
+		detail = http.StatusText(response.StatusCode)
+	}
+	if body.Error.Message != "" {
+		detail += ": " + body.Error.Message
+	}
 	return &provider.Error{
-		Provider:  c.name,
-		Status:    response.StatusCode,
-		Retryable: provider.RetryableStatus(response.StatusCode),
-		Err:       fmt.Errorf("%w: %s", errAPI, http.StatusText(response.StatusCode)),
+		Provider:   c.name,
+		Status:     response.StatusCode,
+		Retryable:  provider.RetryableStatus(response.StatusCode),
+		RetryAfter: provider.ParseRetryAfter(response.Header.Get("Retry-After"), c.now()),
+		Err:        fmt.Errorf("%w: %s", errAPI, detail),
 	}
 }
