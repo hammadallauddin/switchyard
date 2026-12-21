@@ -30,6 +30,8 @@ const (
 	apiKeyHeader = "X-Goog-Api-Key" //nolint:gosec // a header name, not a credential
 	// maxResponseBytes bounds how much of a response body is read.
 	maxResponseBytes = 10 << 20
+	// maxErrorBytes bounds how much of an error body is read.
+	maxErrorBytes = 64 << 10
 )
 
 var (
@@ -115,12 +117,12 @@ func (c *Client) Stream(context.Context, chat.Request) (<-chan chat.Chunk, error
 func (c *Client) post(ctx context.Context, model string, body generateRequest) (*http.Response, error) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
-		return nil, fmt.Errorf("%s: encode request: %w", c.name, err)
+		return nil, provider.Classify(c.name, fmt.Errorf("encode request: %w", err))
 	}
 	endpoint := c.baseURL + "/v1beta/models/" + url.PathEscape(model) + ":generateContent"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(encoded))
 	if err != nil {
-		return nil, fmt.Errorf("%s: build request: %w", c.name, err)
+		return nil, provider.Classify(c.name, fmt.Errorf("build request: %w", err))
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set(apiKeyHeader, c.apiKey.Reveal())
@@ -131,12 +133,29 @@ func (c *Client) post(ctx context.Context, model string, body generateRequest) (
 	return response, nil
 }
 
-// statusError turns a non-200 response into a *provider.Error.
+// statusError turns a non-200 response into a *provider.Error, keeping
+// Gemini's status and message and the wait it asked for: RetryInfo first,
+// then the Retry-After header.
 func (c *Client) statusError(response *http.Response) error {
+	var body errorResponse
+	// A body that isn't JSON (e.g. from a proxy) still leaves the status.
+	_ = json.NewDecoder(io.LimitReader(response.Body, maxErrorBytes)).Decode(&body)
+	detail := body.Error.Status
+	if detail == "" {
+		detail = http.StatusText(response.StatusCode)
+	}
+	if body.Error.Message != "" {
+		detail += ": " + body.Error.Message
+	}
+	retryAfter := body.retryDelay()
+	if retryAfter == 0 {
+		retryAfter = provider.ParseRetryAfter(response.Header.Get("Retry-After"), c.now())
+	}
 	return &provider.Error{
-		Provider:  c.name,
-		Status:    response.StatusCode,
-		Retryable: provider.RetryableStatus(response.StatusCode),
-		Err:       fmt.Errorf("%w: %s", errAPI, http.StatusText(response.StatusCode)),
+		Provider:   c.name,
+		Status:     response.StatusCode,
+		Retryable:  provider.RetryableStatus(response.StatusCode),
+		RetryAfter: retryAfter,
+		Err:        fmt.Errorf("%w: %s", errAPI, detail),
 	}
 }

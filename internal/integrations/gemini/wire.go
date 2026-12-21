@@ -2,6 +2,7 @@ package gemini
 
 import (
 	"strings"
+	"time"
 
 	"github.com/hammadallauddin/switchyard/internal/domain/chat"
 )
@@ -12,6 +13,9 @@ const (
 	roleUser  = "user"
 	roleModel = "model"
 )
+
+// retryInfoType marks the error detail that says how long to wait.
+const retryInfoType = "type.googleapis.com/google.rpc.RetryInfo"
 
 // generateRequest is the generateContent request body.
 type generateRequest struct {
@@ -67,6 +71,33 @@ type usageMetadata struct {
 	PromptTokenCount     int `json:"promptTokenCount"`
 	CandidatesTokenCount int `json:"candidatesTokenCount"`
 	ThoughtsTokenCount   int `json:"thoughtsTokenCount"`
+}
+
+// errorResponse is the google.rpc.Status body of a failed call.
+type errorResponse struct {
+	Error struct {
+		Message string        `json:"message"`
+		Status  string        `json:"status"`
+		Details []errorDetail `json:"details"`
+	} `json:"error"`
+}
+
+type errorDetail struct {
+	Type       string `json:"@type"`
+	RetryDelay string `json:"retryDelay"` // a protobuf Duration such as "17s"
+}
+
+// retryDelay returns the wait a RetryInfo detail asks for, zero if none.
+func (e errorResponse) retryDelay() time.Duration {
+	for _, detail := range e.Error.Details {
+		if detail.Type != retryInfoType {
+			continue
+		}
+		if delay, err := time.ParseDuration(detail.RetryDelay); err == nil && delay > 0 {
+			return delay
+		}
+	}
+	return 0
 }
 
 // toWire translates a chat request into a generateContent body. Roles are
