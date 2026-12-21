@@ -151,6 +151,7 @@ The race detector needs a C compiler. CI on Linux always runs with `-race`; on W
 cmd/service/                     the one Switchyard binary (main.go wiring, main_test.go end-to-end spec)
 internal/domain/chat/            provider-neutral chat request, response, stream chunk and token usage
 internal/app/provider/           the Provider port, its error classification and the provider factory
+internal/infra/rest/             the HTTP edge: rest.go lists every endpoint the service serves
 internal/infra/sse/              server-sent events: reader for provider streams, writer for clients
 internal/integrations/anthropic/ Anthropic Messages adapter
 internal/integrations/gemini/    Google Gemini adapter

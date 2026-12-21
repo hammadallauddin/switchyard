@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hammadallauddin/switchyard/internal/infra/rest"
 	"github.com/hammadallauddin/switchyard/internal/platform"
 )
 
@@ -97,12 +98,9 @@ func Run(ctx context.Context, logOutput io.Writer, args []string, getenv func(st
 	}
 	logger := platform.NewLogger(logOutput, cfg.Service.Name, version(), cfg.Log.Level)
 	health := platform.NewHealth(nil)
-	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", health)
-	mux.Handle("GET /readyz", health)
 	server := &http.Server{
 		Addr:              ":" + strconv.Itoa(cfg.Server.Port),
-		Handler:           platform.AccessLog(logger, "/healthz", "/readyz")(mux),
+		Handler:           rest.NewHandler(logger, health),
 		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
 	}
 	logger.Info("listening", slog.Int("port", cfg.Server.Port), slog.String("config", cfg.source))
