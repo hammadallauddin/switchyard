@@ -16,8 +16,10 @@
 
 | Built | Not built yet |
 |---|---|
-| `internal/platform`: config loading, secrets that never print, structured logging with redaction, health checks, graceful HTTP shutdown | Gateway, control plane, ledger, mock provider, console |
-| CI: lint, unit and e2e tests, SonarQube quality gate (≥ 80% coverage), image, secret, dependency and code security scans | Observability stack, load and chaos tests |
+| `internal/platform`: config loading, secrets that never print, structured logging with redaction, health checks, graceful HTTP shutdown | Gateway, control plane, ledger, console |
+| Provider layer: a provider-neutral chat model, a provider factory, and Gemini and OpenAI-compatible adapters (non-streaming) | Streaming responses, Anthropic adapter, failover routing |
+| `mockllm`: a stand-in LLM provider for tests, with fault injection; one Dockerfile for every service | Docker Compose stack, observability stack, load and chaos tests |
+| CI: lint, unit and e2e tests, SonarQube quality gate (≥ 80% coverage), image, secret, dependency and code security scans | |
 
 ## Why Switchyard
 
@@ -50,6 +52,54 @@ Planned; each feature will be proven by an automated scenario test:
 | New providers by config (factory pattern) | P6 | S7 |
 | Bounded failure when every provider is down | P7 | S8 |
 
+## Tech stack
+
+| Area | Choice |
+|---|---|
+| Language | Go 1.27, one module |
+| HTTP | standard library `net/http` (`ServeMux` method patterns) |
+| Logging | `log/slog`, JSON, with secret redaction |
+| Config | YAML (`go.yaml.in/yaml/v3`), unknown keys rejected |
+| Tests | `testing` + testify; `httptest` fakes for providers; Testcontainers for databases (later phases) |
+| Containers | one multi-stage Dockerfile; distroless, non-root run image |
+| Quality | golangci-lint v2 (`default: all`), SonarQube Cloud, Trivy, gitleaks, govulncheck, CodeQL, Dependabot |
+
+## Providers
+
+Applications send one provider-neutral request; an adapter translates it for each provider. Provider instances are built from config by a factory, so adding a provider means registering its type, not changing the code that uses providers.
+
+| Type | Adapter | Notes |
+|---|---|---|
+| `gemini` | `internal/integrations/gemini` | `generateContent`; thinking tokens are counted as output (Gemini bills them that way); the reasoning level maps to `thinkingLevel` |
+| `openai` | `internal/integrations/openaicompat` | Chat Completions; key required; sends `max_completion_tokens` and `reasoning_effort` |
+| `openai_compatible` | `internal/integrations/openaicompat` | Any server that speaks the OpenAI API (Ollama, vLLM, LM Studio); base URL required, key optional |
+
+Every failure is classified as retryable (408, 429, 5xx, timeouts, dropped connections) or not (other 4xx, a cancelled request), and keeps the wait the provider asked for (`Retry-After`, Gemini's `RetryInfo`), so the router can retry, fall back or stop. A prompt Gemini blocks is an answer with `finish_reason: content_filter`, not an error.
+
+### mockllm: the stand-in provider
+
+`mockllm` pretends to be Gemini and an OpenAI-compatible server, so tests, the local stack and the demo run without API keys and cost nothing. It is test infrastructure, not part of the product. It answers with a fixed reply (streamed word by word when asked), counts tokens as characters ÷ 4, and can be told to fail:
+
+```sh
+docker build --build-arg SERVICE=mockllm -t switchyard-mockllm .
+docker run --rm -p 8080:8080 switchyard-mockllm
+
+# The next two requests for gemini-3.6-flash get a 429, as if its quota ran out.
+curl -X POST localhost:8080/_mock/faults -d '{"match": "gemini-3.6-flash", "status": 429, "times": 2}'
+# Which models were called, and how often.
+curl localhost:8080/_mock/requests
+```
+
+| Fault field | Meaning |
+|---|---|
+| `match` | model the fault applies to; empty means every model |
+| `status` | fail with this 4xx/5xx, in the provider's own error format |
+| `times` | how many requests it applies to; `0` means until cleared |
+| `delay_ms` | wait this long before answering |
+| `cut_after_chunks` | drop the connection after this many streamed chunks |
+
+`DELETE /_mock/faults` clears faults and `DELETE /_mock/requests` resets the counts.
+
 ## Getting started
 
 You need Go 1.27, `make` (Windows: `winget install ezwinports.make`, or WSL) and [golangci-lint](https://golangci-lint.run/welcome/install/) v2.
@@ -70,13 +120,22 @@ make all
 | End to end | `make test-e2e` | yes |
 | Coverage (fails under 80%) | `make cover` | no |
 | Everything a PR needs (all of the above that don't need Docker) | `make all` | no |
+| Unit tests with the race detector, in a container | `docker build --target tests --build-arg SERVICE=mockllm .` | yes |
 
-The race detector needs a C compiler. CI on Linux always runs with `-race`; on Windows without a compiler, `make test` runs without it and says so.
+The race detector needs a C compiler. CI on Linux always runs with `-race`; on Windows without a compiler, `make test` runs without it and says so, and the Docker `tests` stage gives the same race-checked run on any machine.
 
 ## Project structure
 
 ```text
-internal/platform/   shared plumbing: config, secrets, logging, health, graceful shutdown
+cmd/mockllm/                     the stand-in provider binary (main.go wiring, main_test.go end-to-end spec)
+internal/domain/chat/            provider-neutral chat request, response, stream chunk and token usage
+internal/app/provider/           the Provider port, its error classification and the provider factory
+internal/integrations/gemini/    Google Gemini adapter
+internal/integrations/openaicompat/  OpenAI and OpenAI-compatible adapter
+internal/mockllm/                the stand-in provider: fake APIs, request counts, fault injection
+internal/platform/               shared plumbing: config, secrets, logging, health, graceful shutdown
+resources/configs/<service>/     one YAML config per service per profile
+Dockerfile                       one image recipe for every service (build, tests, run stages)
 ```
 
 New code follows the layered layout in [CONTRIBUTING.md](CONTRIBUTING.md#3-where-code-goes); folders are added when the first code needs them.

@@ -28,6 +28,15 @@ linters:
         - w
         - r
         - tc
+    ireturn:
+      allow:
+        # ireturn's defaults
+        - anon
+        - error
+        - empty
+        - stdlib
+        # the provider factory builds a Provider by type; returning the interface is the point
+        - github.com/hammadallauddin/switchyard/internal/app/provider.Provider
     funlen:
       lines: 60
       statements: 40
