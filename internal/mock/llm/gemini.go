@@ -1,4 +1,4 @@
-package mockllm
+package llm
 
 import (
 	"encoding/json"

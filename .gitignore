@@ -6,3 +6,7 @@
 
 # Binaries from make build
 /bin/
+
+# Local secrets (docker run --env-file .env); never committed
+.env
+*.env

@@ -1,11 +1,11 @@
-// Package mockllm is a stand-in for the real LLM providers (Google Gemini,
-// OpenAI and compatible servers), used by tests, the local Compose stack and
-// the demo so they need no API keys and cost nothing. It speaks Gemini's
+// Package llm is a stand-in for the real LLM providers (Google Gemini,
+// OpenAI and compatible servers) that tests start in-process, so they
+// need no API keys and cost nothing. It speaks Gemini's
 // generateContent and OpenAI's chat completions well enough for the
 // adapters, counts the requests it gets per model, and can be told over HTTP
 // to fail, slow down or cut a stream short, so failover can be proven on
 // demand. It is test infrastructure, not part of the product.
-package mockllm
+package llm
 
 import (
 	"encoding/json"

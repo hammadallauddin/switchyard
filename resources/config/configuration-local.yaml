@@ -1,0 +1,28 @@
+# Switchyard configuration: profile "local"
+#
+# The project has one config file per profile, holding every setting of the
+# service (cmd/service); blocks are added as the gateway, control plane and
+# ledger arrive.
+# Environment: a developer machine, running the service in Docker
+#   (docker build -t switchyard . && docker run -p 8080:8080 switchyard).
+# Selected by: the default when PROFILE is unset. -config <path> overrides it.
+# Other profiles: test (the e2e tests). staging and prod are added once
+#   Switchyard has a deployment target.
+# Secrets: none yet. Later blocks name the env var that holds a secret,
+#   never the value.
+
+service:
+  # Name in every log line (and later in metrics and traces).
+  name: switchyard
+
+log:
+  # debug, info, warn or error.
+  level: info
+
+server:
+  # Port to serve on inside the container.
+  port: 8080
+  # How long a client may take to send its request headers.
+  read_header_timeout: 5s
+  # How long in-flight requests get to finish on shutdown (SIGTERM).
+  drain_timeout: 10s
