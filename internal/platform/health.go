@@ -12,7 +12,7 @@ const (
 	keyError  = "error"
 )
 
-// Health serves /healthz (alive) and /readyz (can take traffic).
+// Health serves /health (alive) and /ready (can take traffic).
 type Health struct {
 	readyCheck func(context.Context) error
 	stopping   atomic.Bool
@@ -23,15 +23,15 @@ func NewHealth(ready func(context.Context) error) *Health {
 	return &Health{readyCheck: ready}
 }
 
-// SetNotReady makes /readyz return 503; call it when shutdown begins.
+// SetNotReady makes /ready return 503; call it when shutdown begins.
 func (h *Health) SetNotReady() { h.stopping.Store(true) }
 
 // ServeHTTP implements http.Handler.
 func (h *Health) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
-	case "/healthz":
+	case "/health":
 		writeStatus(w, http.StatusOK, map[string]string{keyStatus: "ok"})
-	case "/readyz":
+	case "/ready":
 		h.serveReady(w, r)
 	default:
 		http.NotFound(w, r)

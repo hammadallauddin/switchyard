@@ -114,7 +114,7 @@ make all
 # Run it locally, in Docker, with the local profile:
 docker build -t switchyard .
 docker run --rm -p 8080:8080 switchyard
-curl localhost:8080/healthz
+curl localhost:8080/health
 ```
 
 ### Configuration

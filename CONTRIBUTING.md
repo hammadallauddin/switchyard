@@ -83,7 +83,7 @@ Imports point inward only: `cmd → infra / integrations → app → domain`. Th
   1. starts the containers the service needs;
   2. runs the real migrations;
   3. starts fakes for third-party APIs;
-  4. starts the service with `Run` and waits for `/healthz`;
+  4. starts the service with `Run` and waits for `/health`;
   5. runs the tests, then cleans up.
 - Tests use unique ids so parallel runs don't collide. One full-flow test checks the API, the database and the events together.
 

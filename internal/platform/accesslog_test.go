@@ -15,7 +15,7 @@ func TestAccessLog_LogsRequestFields(t *testing.T) {
 	teapot := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTeapot)
 	})
-	handler := AccessLog(newLogger(&buf, "info"), "/healthz")(teapot)
+	handler := AccessLog(newLogger(&buf, "info"), "/health")(teapot)
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	req.Header.Set("X-Request-ID", "req-1")
 	handler.ServeHTTP(httptest.NewRecorder(), req)
@@ -40,8 +40,8 @@ func TestAccessLog_DefaultsStatusTo200(t *testing.T) {
 func TestAccessLog_SkipsHealthPaths(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
-	handler := AccessLog(newLogger(&buf, "info"), "/healthz", "/readyz", "/metrics")(http.NotFoundHandler())
-	for _, path := range []string{"/healthz", "/readyz", "/metrics"} {
+	handler := AccessLog(newLogger(&buf, "info"), "/health", "/ready", "/metrics")(http.NotFoundHandler())
+	for _, path := range []string{"/health", "/ready", "/metrics"} {
 		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
 	}
 	assert.Zero(t, buf.Len(), "health requests were logged: %s", buf.String())

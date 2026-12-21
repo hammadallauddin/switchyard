@@ -15,9 +15,9 @@ import (
 
 const (
 	// pathHealth answers while the process is alive.
-	pathHealth = "/healthz"
+	pathHealth = "/health"
 	// pathReady answers while the service can take traffic.
-	pathReady = "/readyz"
+	pathReady = "/ready"
 	// headerRequestID carries the request's ID, taken from the client when
 	// it sends a sensible one.
 	headerRequestID = "X-Request-ID"

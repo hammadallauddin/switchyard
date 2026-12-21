@@ -120,7 +120,7 @@ func startService(t *testing.T, port, path string, getenv func(string) string, l
 	done := make(chan error, 1)
 	go func() { done <- main.Run(ctx, logs, []string{"-config", path}, getenv) }()
 	baseURL := "http://127.0.0.1:" + port
-	require.Eventually(t, func() bool { return do(t, http.MethodGet, baseURL+"/healthz", "").code == http.StatusOK },
+	require.Eventually(t, func() bool { return do(t, http.MethodGet, baseURL+"/health", "").code == http.StatusOK },
 		waitFor, tick)
 	t.Cleanup(func() {
 		cancel()
@@ -176,7 +176,7 @@ func TestE2E_RunsWithTheTestProfile(t *testing.T) {
 	startMock(t, testProfileMockAddr)
 	baseURL := startService(t, "18080", shipped("test"), fakeKeys, io.Discard)
 
-	assert.Equal(t, http.StatusOK, do(t, http.MethodGet, baseURL+"/readyz", "").code)
+	assert.Equal(t, http.StatusOK, do(t, http.MethodGet, baseURL+"/ready", "").code)
 
 	answer := do(t, http.MethodPost, baseURL+"/v1/chat/completions", chatRequest)
 	require.Equal(t, http.StatusOK, answer.code, answer.body)
@@ -270,7 +270,7 @@ func TestE2E_LogsWithTheConfiguredName(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- main.Run(ctx, &logs, args, fakeKeys) }()
 	healthy := func() bool {
-		return do(t, http.MethodGet, "http://127.0.0.1:"+port+"/healthz", "").code == http.StatusOK
+		return do(t, http.MethodGet, "http://127.0.0.1:"+port+"/health", "").code == http.StatusOK
 	}
 	require.Eventually(t, healthy, waitFor, tick)
 	cancel()
