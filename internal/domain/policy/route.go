@@ -1,0 +1,73 @@
+// Package policy holds the rules a team's traffic follows. A route maps an
+// alias the application asks for to the chain of provider entries tried in
+// order.
+package policy
+
+import (
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/hammadallauddin/switchyard/internal/domain/chat"
+)
+
+// Validation errors returned by Route.Validate, wrapped with the field they concern.
+var (
+	ErrMissingAlias           = errors.New("alias is required")
+	ErrEmptyChain             = errors.New("at least one entry is required")
+	ErrInvalidTimeout         = errors.New("attempt timeout must be positive")
+	ErrMissingProvider        = errors.New("provider is required")
+	ErrMissingModel           = errors.New("model is required")
+	ErrInvalidMaxOutputTokens = errors.New("max output tokens must be positive")
+)
+
+// Route is what an alias resolves to: the entries tried in order, each
+// attempt bounded by AttemptTimeout.
+type Route struct {
+	Alias          string
+	AttemptTimeout time.Duration
+	Entries        []Entry
+}
+
+// Entry is one step of a route's chain: a provider instance (such as
+// "gemini-primary") and the model and limits to call it with.
+type Entry struct {
+	Provider        string
+	Model           string
+	MaxOutputTokens int
+	Reasoning       chat.Reasoning
+}
+
+// Validate reports every problem with the route, each wrapped with its field.
+func (r Route) Validate() error {
+	var errs []error
+	if r.Alias == "" {
+		errs = append(errs, fmt.Errorf("alias: %w", ErrMissingAlias))
+	}
+	if r.AttemptTimeout <= 0 {
+		errs = append(errs, fmt.Errorf("attempt_timeout: %w", ErrInvalidTimeout))
+	}
+	if len(r.Entries) == 0 {
+		errs = append(errs, fmt.Errorf("entries: %w", ErrEmptyChain))
+	}
+	for i, entry := range r.Entries {
+		if err := entry.validate(); err != nil {
+			errs = append(errs, fmt.Errorf("entries[%d]: %w", i, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (e Entry) validate() error {
+	var errs []error
+	if e.Provider == "" {
+		errs = append(errs, fmt.Errorf("provider: %w", ErrMissingProvider))
+	}
+	if e.Model == "" {
+		errs = append(errs, fmt.Errorf("model: %w", ErrMissingModel))
+	}
+	if e.MaxOutputTokens <= 0 {
+		errs = append(errs, fmt.Errorf("max_output_tokens: %w", ErrInvalidMaxOutputTokens))
+	}
+	return errors.Join(errs...)
+}
