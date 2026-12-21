@@ -17,7 +17,7 @@
 | Built | Not built yet |
 |---|---|
 | `internal/platform`: config loading, secrets that never print, structured logging with redaction, health checks, graceful HTTP shutdown | Gateway, control plane, ledger, console |
-| Provider layer: a provider-neutral chat model, a provider factory, and Gemini and OpenAI-compatible adapters (non-streaming) | Streaming responses, Anthropic adapter, failover routing |
+| Provider layer: a provider-neutral chat model, a provider factory, and Gemini, OpenAI-compatible and Anthropic adapters, each answering whole or streamed | Failover routing, the gateway's HTTP API |
 | `mockllm`: a stand-in LLM provider for tests, with fault injection; one Dockerfile for every service | Docker Compose stack, observability stack, load and chaos tests |
 | CI: lint, unit and e2e tests, SonarQube quality gate (≥ 80% coverage), image, secret, dependency and code security scans | |
 
@@ -73,6 +73,11 @@ Applications send one provider-neutral request; an adapter translates it for eac
 | `gemini` | `internal/integrations/gemini` | `generateContent`; thinking tokens are counted as output (Gemini bills them that way); the reasoning level maps to `thinkingLevel` |
 | `openai` | `internal/integrations/openaicompat` | Chat Completions; key required; sends `max_completion_tokens` and `reasoning_effort` |
 | `openai_compatible` | `internal/integrations/openaicompat` | Any server that speaks the OpenAI API (Ollama, vLLM, LM Studio); base URL required, key optional |
+| `anthropic` | `internal/integrations/anthropic` | Messages API, version `2026-10-21`; system messages go to the top-level `system` field; `max_tokens` is always sent (16000 if unset); reasoning maps to `output_config.effort` (`minimal` → `low`); `temperature`/`top_p` are not sent, as that version rejects them |
+
+### Streaming
+
+Every adapter streams. Chunks arrive on a channel; the last one carries the finish reason and token usage. An error before the stream starts is returned directly; a failure during it (dropped connection, error event, or a stream that ends before the answer finishes) arrives as a final chunk with a classified error, so the router can tell a retryable cut from a real refusal. Cancelling the request's context stops the upstream call and closes the channel. The provider timeout bounds only the wait for the answer to start, never a long answer. `internal/infra/sse` reads providers' server-sent events and will write the gateway's.
 
 Every failure is classified as retryable (408, 429, 5xx, timeouts, dropped connections) or not (other 4xx, a cancelled request), and keeps the wait the provider asked for (`Retry-After`, Gemini's `RetryInfo`), so the router can retry, fall back or stop. A prompt Gemini blocks is an answer with `finish_reason: content_filter`, not an error.
 
@@ -130,6 +135,8 @@ The race detector needs a C compiler. CI on Linux always runs with `-race`; on W
 cmd/mockllm/                     the stand-in provider binary (main.go wiring, main_test.go end-to-end spec)
 internal/domain/chat/            provider-neutral chat request, response, stream chunk and token usage
 internal/app/provider/           the Provider port, its error classification and the provider factory
+internal/infra/sse/              server-sent events: reader for provider streams, writer for clients
+internal/integrations/anthropic/ Anthropic Messages adapter
 internal/integrations/gemini/    Google Gemini adapter
 internal/integrations/openaicompat/  OpenAI and OpenAI-compatible adapter
 internal/mockllm/                the stand-in provider: fake APIs, request counts, fault injection

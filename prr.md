@@ -15,6 +15,8 @@ A living document: update it in the same pull request as any change to architect
 | Security | Provider API keys held as `platform.Secret`, so logged configs never show them | `internal/app/provider/factory.go` |
 | Reliability | Every provider failure is classified retryable or not, with the provider's requested wait | `internal/app/provider/provider.go`, `internal/integrations/` |
 | Reliability | Failures can be injected on demand (status, delay, cut stream) to prove failover | `internal/mockllm/faults.go` |
+| Reliability | Streams: a cut or truncated stream is a retryable error chunk, never a silent short answer; cancelling the client stops the upstream call; the timeout bounds time to first byte only | `internal/app/provider/stream.go` |
+| Reliability | SSE lines capped at 1 MiB, so a broken upstream cannot exhaust memory | `internal/infra/sse/reader.go` |
 | Observability | Each service logs the config file it loaded at startup | `cmd/mockllm/main.go` |
 | Operations | Required checks on `main`: lint, unit-tests, e2e-tests, quality-gate (≥ 80%), image-scan, secret-scan, vulnerability-scan, code-security-scan | `.github/rulesets/protect-main.json` |
 
@@ -23,4 +25,5 @@ A living document: update it in the same pull request as any change to architect
 | Date | Reviewer | Outcome |
 |---|---|---|
 | 2026-12-20 | @hammadallauddin | v0.1, foundation |
-| 2026-12-21 | @hammadallauddin | v0.2, provider layer and mockllm (pending review) |
+| 2026-12-21 | @hammadallauddin | v0.2, provider layer and mockllm |
+| 2026-12-21 | @hammadallauddin | v0.3, streaming and the Anthropic adapter (pending review) |
