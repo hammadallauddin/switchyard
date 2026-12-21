@@ -3,3 +3,6 @@
 
 # Test coverage output (make test, make cover)
 /coverage/
+
+# Binaries from make build
+/bin/

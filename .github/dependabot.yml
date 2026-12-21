@@ -1,4 +1,4 @@
-# Weekly dependency updates; npm and docker entries come with those folders.
+# Weekly dependency updates; the npm entry comes with the console.
 version: 2
 updates:
   - package-ecosystem: gomod
@@ -19,3 +19,9 @@ updates:
     groups:
       actions-minor-patch:
         update-types: [minor, patch]
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build(deps)
