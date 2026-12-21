@@ -1,0 +1,101 @@
+# Acceptance tests: the shared stages and values every test file includes
+# (includes: - !include config/common.yaml) and refers to by id
+# (- type: ref, id: <id>). The environment (base_url, timeout) comes from
+# config/configuration-<env>.yaml.
+---
+name: Shared acceptance stages
+description: Requests and checks the acceptance tests reuse by reference.
+
+variables:
+  # A prompt with a short, predictable answer.
+  pong_messages:
+    - role: user
+      content: "Reply with the single word: pong"
+
+stages:
+  - id: health
+    name: GET /health answers ok
+    request:
+      url: "{base_url}/health"
+      method: GET
+      timeout: !int "{timeout}"
+    response:
+      status_code: 200
+      json:
+        status: ok
+
+  - id: ready
+    name: GET /ready answers ok
+    request:
+      url: "{base_url}/ready"
+      method: GET
+      timeout: !int "{timeout}"
+    response:
+      status_code: 200
+      json:
+        status: ok
+
+  - id: openapi_spec
+    name: GET /openapi.yaml returns the spec
+    request:
+      url: "{base_url}/openapi.yaml"
+      method: GET
+      timeout: !int "{timeout}"
+    response:
+      status_code: 200
+
+  - id: swagger_ui
+    name: GET /docs returns Swagger UI
+    request:
+      url: "{base_url}/docs"
+      method: GET
+      timeout: !int "{timeout}"
+    response:
+      status_code: 200
+      headers:
+        content-type: text/html; charset=utf-8
+
+  - id: chat
+    name: POST /v1/chat/completions answers, naming the model and provider
+    request:
+      url: "{base_url}/v1/chat/completions"
+      method: POST
+      timeout: !int "{timeout}"
+      headers:
+        X-Request-ID: acceptance-chat
+      json:
+        model: any-name-is-ignored
+        messages: !force_format_include "{pong_messages}"
+    response:
+      status_code: 200
+      headers:
+        X-Request-ID: acceptance-chat
+        X-Switchyard-Provider: !anystr
+      strict:
+        - json:off
+      json:
+        object: chat.completion
+        model: !anystr
+        choices:
+          - index: 0
+            message:
+              role: assistant
+              content: !anystr
+            finish_reason: !anystr
+        usage:
+          total_tokens: !anyint
+
+  - id: chat_streamed
+    name: POST /v1/chat/completions with stream true starts an event stream
+    request:
+      url: "{base_url}/v1/chat/completions"
+      method: POST
+      timeout: !int "{timeout}"
+      json:
+        stream: true
+        messages: !force_format_include "{pong_messages}"
+    response:
+      status_code: 200
+      headers:
+        content-type: text/event-stream
+        X-Switchyard-Provider: !anystr

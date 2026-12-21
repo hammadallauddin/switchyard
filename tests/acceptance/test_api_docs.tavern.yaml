@@ -1,0 +1,12 @@
+# The API description and Swagger UI are served.
+---
+test_name: The API docs are served
+
+includes:
+  - !include config/common.yaml
+
+stages:
+  - type: ref
+    id: openapi_spec
+  - type: ref
+    id: swagger_ui

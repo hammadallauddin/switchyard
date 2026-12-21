@@ -30,6 +30,7 @@ func TestRequest_Validate(t *testing.T) {
 		{name: "no messages", modify: func(r *Request) { r.Messages = nil }, wantErr: []error{ErrNoMessages}},
 		{name: "unknown role", modify: func(r *Request) { r.Messages[1].Role = "tool" }, wantErr: []error{ErrInvalidRole}},
 		{name: "negative max tokens", modify: func(r *Request) { r.MaxTokens = -1 }, wantErr: []error{ErrInvalidMaxTokens}},
+		{name: "unknown reasoning", modify: func(r *Request) { r.Reasoning = "lots" }, wantErr: []error{ErrInvalidReasoning}},
 		{
 			name:    "too many stops",
 			modify:  func(r *Request) { r.Stop = make([]string, MaxStopSequences+1) },
@@ -67,27 +68,4 @@ func TestUsage_Total(t *testing.T) {
 	t.Parallel()
 	usage := Usage{PromptTokens: 30, CompletionTokens: 100, ReasoningTokens: 70}
 	assert.Equal(t, 130, usage.Total(), "reasoning tokens are already part of completion tokens")
-}
-
-func TestEstimatePromptTokens(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name     string
-		messages []Message
-		want     int
-	}{
-		{name: "none", messages: nil, want: 0},
-		{name: "one message", messages: []Message{{Role: RoleUser, Content: "abcd"}}, want: 9},
-		{name: "rounds total characters up", messages: []Message{
-			{Role: RoleSystem, Content: "abcdefgh"},
-			{Role: RoleUser, Content: "a"},
-		}, want: 19},
-		{name: "counts characters, not bytes", messages: []Message{{Role: RoleUser, Content: "héllo"}}, want: 10},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tc.want, EstimatePromptTokens(tc.messages))
-		})
-	}
 }

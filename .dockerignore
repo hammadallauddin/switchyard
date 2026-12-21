@@ -1,8 +1,13 @@
-# Keep the build context to what the image needs; never send private docs.
+# The build needs only Go sources, go.mod/go.sum, api/ (embedded) and
+# resources/config. Everything else stays out: a smaller context builds
+# faster, and private files never reach the image.
 .claude/
 .git/
 .github/
 bin/
 coverage/
+tests/
+*.md
+*.exe
 .env
 *.env

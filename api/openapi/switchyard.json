@@ -1,0 +1,404 @@
+{
+    "swagger": "2.0",
+    "info": {
+        "description": "OpenAI-compatible LLM gateway with retries and provider fallback.",
+        "title": "Switchyard API",
+        "contact": {},
+        "license": {
+            "name": "Apache-2.0"
+        },
+        "version": "1.0"
+    },
+    "basePath": "/",
+    "paths": {
+        "/docs": {
+            "get": {
+                "produces": [
+                    "text/html"
+                ],
+                "tags": [
+                    "docs"
+                ],
+                "summary": "Swagger UI for this API",
+                "responses": {
+                    "200": {
+                        "description": "an HTML page",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/health": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "health"
+                ],
+                "summary": "Liveness",
+                "responses": {
+                    "200": {
+                        "description": "ok",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/openapi.yaml": {
+            "get": {
+                "produces": [
+                    "application/yaml"
+                ],
+                "tags": [
+                    "docs"
+                ],
+                "summary": "This API description",
+                "responses": {
+                    "200": {
+                        "description": "the description, in YAML",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/ready": {
+            "get": {
+                "description": "503 once shutdown has begun.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "health"
+                ],
+                "summary": "Readiness",
+                "responses": {
+                    "200": {
+                        "description": "ok",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "shutting down",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/chat/completions": {
+            "post": {
+                "description": "The configured model chain answers; \"model\" is ignored.\nstream=true answers with ChatCompletionChunk events, ending in [DONE].",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json",
+                    "text/event-stream"
+                ],
+                "tags": [
+                    "chat"
+                ],
+                "summary": "Create a chat completion",
+                "parameters": [
+                    {
+                        "description": "the conversation",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/ChatCompletionRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/ChatCompletion"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "request ID"
+                            },
+                            "X-Switchyard-Provider": {
+                                "type": "string",
+                                "description": "provider that answered"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "invalid request",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "413": {
+                        "description": "body over 4 MiB",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "502": {
+                        "description": "every provider failed",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "definitions": {
+        "Attempt": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "provider": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "integer"
+                }
+            }
+        },
+        "ChatAnswer": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "string"
+                },
+                "role": {
+                    "type": "string",
+                    "example": "assistant"
+                }
+            }
+        },
+        "ChatChoice": {
+            "type": "object",
+            "properties": {
+                "delta": {
+                    "$ref": "#/definitions/ChatAnswer"
+                },
+                "finish_reason": {
+                    "type": "string",
+                    "enum": [
+                        "stop",
+                        "length",
+                        "content_filter"
+                    ]
+                },
+                "index": {
+                    "type": "integer"
+                },
+                "message": {
+                    "$ref": "#/definitions/ChatAnswer"
+                }
+            }
+        },
+        "ChatCompletion": {
+            "type": "object",
+            "properties": {
+                "choices": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/ChatChoice"
+                    }
+                },
+                "created": {
+                    "description": "Unix seconds.",
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "string",
+                    "example": "chatcmpl-abc123"
+                },
+                "model": {
+                    "description": "The model that answered.",
+                    "type": "string",
+                    "example": "gemini-3.5-flash-lite"
+                },
+                "object": {
+                    "type": "string",
+                    "example": "chat.completion"
+                },
+                "usage": {
+                    "$ref": "#/definitions/Usage"
+                }
+            }
+        },
+        "ChatCompletionRequest": {
+            "type": "object",
+            "required": [
+                "messages"
+            ],
+            "properties": {
+                "functions": {
+                    "description": "Not supported: a request with functions gets a 400.",
+                    "type": "array",
+                    "items": {
+                        "type": "object"
+                    }
+                },
+                "max_completion_tokens": {
+                    "description": "The most tokens to generate; capped at the chain entry's limit.",
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "max_tokens": {
+                    "description": "Deprecated by OpenAI in favour of max_completion_tokens; capped at the chain entry's limit.",
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "messages": {
+                    "description": "The conversation so far; at least one message.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/ChatMessage"
+                    }
+                },
+                "model": {
+                    "description": "Ignored: every request uses the configured model chain.",
+                    "type": "string",
+                    "example": "any"
+                },
+                "n": {
+                    "description": "Only 1 is supported.",
+                    "type": "integer",
+                    "maximum": 1
+                },
+                "reasoning_effort": {
+                    "description": "How hard the model thinks, where it can.",
+                    "type": "string",
+                    "enum": [
+                        "minimal",
+                        "low",
+                        "medium",
+                        "high"
+                    ]
+                },
+                "stop": {
+                    "description": "Up to 4 sequences that end the answer; a string or a list of strings.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "stream": {
+                    "description": "Answer with server-sent events.",
+                    "type": "boolean"
+                },
+                "temperature": {
+                    "description": "Sampling temperature.",
+                    "type": "number",
+                    "maximum": 2,
+                    "minimum": 0
+                },
+                "tools": {
+                    "description": "Not supported: a request with tools gets a 400.",
+                    "type": "array",
+                    "items": {
+                        "type": "object"
+                    }
+                },
+                "top_p": {
+                    "description": "Nucleus sampling.",
+                    "type": "number",
+                    "maximum": 1,
+                    "minimum": 0
+                }
+            }
+        },
+        "ChatMessage": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "description": "Text only.",
+                    "type": "string",
+                    "example": "Hello!"
+                },
+                "role": {
+                    "type": "string",
+                    "enum": [
+                        "system",
+                        "user",
+                        "assistant"
+                    ],
+                    "example": "user"
+                }
+            }
+        },
+        "Error": {
+            "type": "object",
+            "properties": {
+                "attempts": {
+                    "description": "Every provider tried, when they all failed.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/Attempt"
+                    }
+                },
+                "code": {
+                    "description": "invalid_request, request_too_large, upstream_unavailable, upstream_rejected, upstream_error or internal_error.",
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string",
+                    "enum": [
+                        "invalid_request_error",
+                        "upstream_error",
+                        "server_error"
+                    ]
+                }
+            }
+        },
+        "ErrorResponse": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "$ref": "#/definitions/Error"
+                }
+            }
+        },
+        "Usage": {
+            "type": "object",
+            "properties": {
+                "completion_tokens": {
+                    "type": "integer"
+                },
+                "prompt_tokens": {
+                    "type": "integer"
+                },
+                "total_tokens": {
+                    "type": "integer"
+                }
+            }
+        }
+    }
+}

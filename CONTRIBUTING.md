@@ -66,6 +66,8 @@ tests/                         system e2e scenarios, benchmarks, load tests
 
 Imports point inward only: `cmd → infra / integrations → app → domain`. The domain never imports the outer layers.
 
+Step-by-step recipes for adding an endpoint, a domain concept, a use case, a provider, a config setting or a database table: [docs/adding-code.md](docs/adding-code.md).
+
 ## 4. Tests
 
 | Kind | Where | Build tag |
@@ -83,7 +85,7 @@ Imports point inward only: `cmd → infra / integrations → app → domain`. Th
   1. starts the containers the service needs;
   2. runs the real migrations;
   3. starts fakes for third-party APIs;
-  4. starts the service with `Run` and waits for `/healthz`;
+  4. starts the service with `Run` and waits for `/health`;
   5. runs the tests, then cleans up.
 - Tests use unique ids so parallel runs don't collide. One full-flow test checks the API, the database and the events together.
 
@@ -105,7 +107,7 @@ golangci-lint and SonarQube enforce most of this; CI fails when it's broken.
 - Log with `log/slog` (JSON); the access log already writes one line per request.
 - Levels: INFO for lifecycle and access lines, WARN for degraded-but-serving, ERROR when someone must act. DEBUG is off by default.
 - **Never log** prompt or completion text, `Authorization` headers, API keys or passwords. Wrap credentials in `platform.Secret`; it prints `[REDACTED]`.
-- Services serve HTTP with `platform.ListenAndServe`. On `SIGTERM` it stops accepting requests, lets in-flight ones finish within the service's drain timeout, then `platform.Lifecycle` closes dependencies in reverse order.
+- Services serve HTTP with `platform.ListenAndServe`. On `SIGTERM` it stops accepting requests, and lets in-flight ones finish within the service's drain timeout (`server.drain_timeout`).
 
 ## 7. Bugs and security
 

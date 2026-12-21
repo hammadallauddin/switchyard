@@ -1,0 +1,18 @@
+# Render Blueprint: the staging deployment (https://render.com/docs/blueprint-spec).
+# Render builds the Dockerfile from main and runs it with the staging profile
+# (resources/config/configuration-staging.yaml, port 10000).
+# GEMINI_API_KEY is set once in the Render dashboard; it never goes in this file.
+services:
+  - type: web
+    name: switchyard
+    runtime: docker
+    plan: free
+    branch: main
+    autoDeploy: true
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: PROFILE
+        value: staging
+      - key: GEMINI_API_KEY
+        sync: false

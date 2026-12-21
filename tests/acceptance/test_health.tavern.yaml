@@ -1,0 +1,12 @@
+# Liveness and readiness, as a load balancer would check them.
+---
+test_name: The service is alive and ready
+
+includes:
+  - !include config/common.yaml
+
+stages:
+  - type: ref
+    id: health
+  - type: ref
+    id: ready

@@ -1,27 +1,86 @@
-// Package rest is the service's HTTP edge: rest.go lists every endpoint
-// the service serves, in one place.
+//	@title			Switchyard API
+//	@version		1.0
+//	@description	OpenAI-compatible LLM gateway with retries and provider fallback.
+//	@license.name	Apache-2.0
+//	@BasePath		/
+
+// Package rest is the service's HTTP edge.
+//
+//   - rest.go: the route table, every endpoint in one place;
+//   - <name>_controller.go: one controller per area, its handlers documented
+//     with swag comments (make docs turns them into api/openapi);
+//   - wire.go: the JSON shapes (DTOs) and their mapping to the domain;
+//   - errors.go: the error shape and codes.
 package rest
 
 import (
+	"crypto/rand"
 	"log/slog"
 	"net/http"
+	"regexp"
 
 	"github.com/hammadallauddin/switchyard/internal/platform"
 )
 
-const (
-	// pathHealth answers while the process is alive.
-	pathHealth = "/healthz"
-	// pathReady answers while the service can take traffic.
-	pathReady = "/readyz"
-)
+// headerRequestID carries the request's ID, taken from the client when it
+// sends a sensible one.
+const headerRequestID = "X-Request-ID"
 
-// NewHandler returns the service's HTTP handler: every endpoint, wrapped in
-// the access log. Health checks are served but not logged, since probes
-// call them every few seconds.
-func NewHandler(logger *slog.Logger, health http.Handler) http.Handler {
+// Controllers holds every controller the route table calls. A new
+// controller is a new field here, built in cmd/service.
+type Controllers struct {
+	Health *HealthController
+	Chat   *ChatController
+	Docs   *DocsController
+}
+
+// route is one endpoint: a method and path, and the controller function
+// that answers it. Quiet routes are left out of the access log (probes
+// call them every few seconds).
+type route struct {
+	Method  string
+	Path    string
+	Handler http.HandlerFunc
+	Quiet   bool
+}
+
+// NewHandler returns the service's HTTP handler: every route in the table,
+// wrapped in request IDs and the access log.
+func NewHandler(logger *slog.Logger, controllers Controllers) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET "+pathHealth, health)
-	mux.Handle("GET "+pathReady, health)
-	return platform.AccessLog(logger, pathHealth, pathReady)(mux)
+	var quiet []string
+	for _, r := range routes(controllers) {
+		mux.HandleFunc(r.Method+" "+r.Path, r.Handler)
+		if r.Quiet {
+			quiet = append(quiet, r.Path)
+		}
+	}
+	return withRequestID(platform.AccessLog(logger, quiet...)(mux))
+}
+
+// routes is the route table: to add an endpoint, add a line here and the
+// controller function it names (with its swag comment), then run make docs.
+func routes(c Controllers) []route { //nolint:varnamelen // c is read once per line of the table
+	return []route{
+		{Method: http.MethodGet, Path: "/health", Handler: c.Health.live, Quiet: true},
+		{Method: http.MethodGet, Path: "/ready", Handler: c.Health.ready, Quiet: true},
+		{Method: http.MethodPost, Path: "/v1/chat/completions", Handler: c.Chat.chatCompletions},
+		{Method: http.MethodGet, Path: "/openapi.yaml", Handler: c.Docs.spec},
+		{Method: http.MethodGet, Path: "/docs", Handler: c.Docs.swaggerUI},
+	}
+}
+
+// withRequestID gives every request an X-Request-ID, echoed in the
+// response: the client's own if it looks sane, otherwise a new one.
+func withRequestID(next http.Handler) http.Handler {
+	saneID := regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.Header.Get(headerRequestID)
+		if !saneID.MatchString(id) {
+			id = rand.Text()
+			r.Header.Set(headerRequestID, id)
+		}
+		w.Header().Set(headerRequestID, id)
+		next.ServeHTTP(w, r)
+	})
 }

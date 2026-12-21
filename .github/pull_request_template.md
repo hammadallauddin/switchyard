@@ -16,4 +16,4 @@
 - [ ] New behaviour has logs (once, at the edge), metrics and, if it can page, an alert with a runbook entry
 - [ ] Errors are wrapped and handled once
 - [ ] No secrets, API keys or prompt text are logged
-- [ ] OpenAPI spec, README and `prr.md` updated where behaviour, endpoints or operations changed
+- [ ] OpenAPI spec and README updated where behaviour, endpoints or operations changed

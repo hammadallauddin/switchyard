@@ -1,0 +1,21 @@
+# Real chat completions through the configured model chain: these call the
+# provider, so they use a little of its quota.
+---
+test_name: A chat completion answers through the model chain
+
+includes:
+  - !include config/common.yaml
+
+stages:
+  - type: ref
+    id: chat
+
+---
+test_name: A streamed chat completion answers with server-sent events
+
+includes:
+  - !include config/common.yaml
+
+stages:
+  - type: ref
+    id: chat_streamed

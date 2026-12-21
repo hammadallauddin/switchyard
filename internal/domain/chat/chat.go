@@ -7,20 +7,11 @@ package chat
 import (
 	"errors"
 	"fmt"
-	"unicode/utf8"
 )
 
 // MaxStopSequences is the most stop sequences a request may carry; it is the
 // smallest limit among supported providers (OpenAI allows 4).
 const MaxStopSequences = 4
-
-const (
-	// charsPerToken is the rough characters-per-token ratio used to estimate
-	// prompt size before the provider reports the real count.
-	charsPerToken = 4
-	// tokensPerMessage covers the role and formatting overhead of each message.
-	tokensPerMessage = 8
-)
 
 // The roles a message can have.
 const (
@@ -51,6 +42,7 @@ var (
 	ErrInvalidRole      = errors.New("role must be system, user or assistant")
 	ErrInvalidMaxTokens = errors.New("max tokens must not be negative")
 	ErrTooManyStops     = errors.New("too many stop sequences")
+	ErrInvalidReasoning = errors.New("reasoning must be minimal, low, medium or high")
 )
 
 // Role says who wrote a message.
@@ -108,6 +100,16 @@ type Chunk struct {
 	Err          error
 }
 
+// Valid reports whether r is one of the reasoning levels or the default.
+func (r Reasoning) Valid() bool {
+	switch r {
+	case ReasoningDefault, ReasoningMinimal, ReasoningLow, ReasoningMedium, ReasoningHigh:
+		return true
+	default:
+		return false
+	}
+}
+
 // valid reports whether r is one of the known roles.
 func (r Role) valid() bool {
 	return r == RoleSystem || r == RoleUser || r == RoleAssistant
@@ -128,6 +130,9 @@ func (r Request) Validate() error {
 	if r.MaxTokens < 0 {
 		errs = append(errs, fmt.Errorf("max_tokens %d: %w", r.MaxTokens, ErrInvalidMaxTokens))
 	}
+	if !r.Reasoning.Valid() {
+		errs = append(errs, fmt.Errorf("reasoning %q: %w", r.Reasoning, ErrInvalidReasoning))
+	}
 	if len(r.Stop) > MaxStopSequences {
 		errs = append(errs, fmt.Errorf("stop has %d, at most %d: %w", len(r.Stop), MaxStopSequences, ErrTooManyStops))
 	}
@@ -136,14 +141,3 @@ func (r Request) Validate() error {
 
 // Total is the number of tokens billed: prompt plus completion.
 func (u Usage) Total() int { return u.PromptTokens + u.CompletionTokens }
-
-// EstimatePromptTokens estimates the prompt size before a call, for budget
-// reservations: the characters of all messages divided by four, rounded up,
-// plus eight tokens per message.
-func EstimatePromptTokens(messages []Message) int {
-	chars := 0
-	for _, message := range messages {
-		chars += utf8.RuneCountInString(message.Content)
-	}
-	return (chars+charsPerToken-1)/charsPerToken + tokensPerMessage*len(messages)
-}

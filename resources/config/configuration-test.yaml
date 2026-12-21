@@ -3,14 +3,14 @@
 # The project has one config file per profile, holding every setting of the
 # service (cmd/service).
 # Environment: the end-to-end tests (make test-e2e, and CI), which run the
-#   service in-process on the test machine.
+#   service in-process on the test machine against the in-process mock
+#   provider (internal/mock/llm) on port 18090.
 # Selected by: the e2e spec, cmd/service/main_test.go, passes this file.
-# Other profiles: local (a developer machine, in Docker). staging and prod
-#   are added once Switchyard has a deployment target.
-# Secrets: none; tests use fake providers.
+# Other profiles: local (a developer machine, in Docker), staging (Render).
+#   prod comes later.
+# Secrets: none real; the e2e spec supplies fake keys for the variables below.
 
 service:
-  # Name in every log line (and later in metrics and traces).
   name: switchyard
 
 log:
@@ -24,3 +24,27 @@ server:
   read_header_timeout: 5s
   # Short, so shutdown tests finish quickly.
   drain_timeout: 1s
+
+providers:
+  - name: gemini-primary
+    type: gemini
+    base_url: http://127.0.0.1:18090
+    api_key_env: GEMINI_API_KEY_PRIMARY
+    timeout: 5s
+  - name: gemini-secondary
+    type: gemini
+    base_url: http://127.0.0.1:18090
+    api_key_env: GEMINI_API_KEY_SECONDARY
+    timeout: 5s
+
+routing:
+  # No waiting between retries in tests.
+  backoff_base: 1ms
+  backoff_max: 1ms
+
+# Two keys, so the e2e spec can show a fallback from one to the other.
+model:
+  attempt_timeout: 5s
+  chain:
+    - { provider: gemini-primary, model: gemini-3.6-flash }
+    - { provider: gemini-secondary, model: gemini-3.6-flash }

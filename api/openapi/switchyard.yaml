@@ -1,0 +1,282 @@
+basePath: /
+definitions:
+  Attempt:
+    properties:
+      error:
+        type: string
+      model:
+        type: string
+      provider:
+        type: string
+      status:
+        type: integer
+    type: object
+  ChatAnswer:
+    properties:
+      content:
+        type: string
+      role:
+        example: assistant
+        type: string
+    type: object
+  ChatChoice:
+    properties:
+      delta:
+        $ref: '#/definitions/ChatAnswer'
+      finish_reason:
+        enum:
+        - stop
+        - length
+        - content_filter
+        type: string
+      index:
+        type: integer
+      message:
+        $ref: '#/definitions/ChatAnswer'
+    type: object
+  ChatCompletion:
+    properties:
+      choices:
+        items:
+          $ref: '#/definitions/ChatChoice'
+        type: array
+      created:
+        description: Unix seconds.
+        type: integer
+      id:
+        example: chatcmpl-abc123
+        type: string
+      model:
+        description: The model that answered.
+        example: gemini-3.5-flash-lite
+        type: string
+      object:
+        example: chat.completion
+        type: string
+      usage:
+        $ref: '#/definitions/Usage'
+    type: object
+  ChatCompletionRequest:
+    properties:
+      functions:
+        description: 'Not supported: a request with functions gets a 400.'
+        items:
+          type: object
+        type: array
+      max_completion_tokens:
+        description: The most tokens to generate; capped at the chain entry's limit.
+        minimum: 0
+        type: integer
+      max_tokens:
+        description: Deprecated by OpenAI in favour of max_completion_tokens; capped
+          at the chain entry's limit.
+        minimum: 0
+        type: integer
+      messages:
+        description: The conversation so far; at least one message.
+        items:
+          $ref: '#/definitions/ChatMessage'
+        type: array
+      model:
+        description: 'Ignored: every request uses the configured model chain.'
+        example: any
+        type: string
+      "n":
+        description: Only 1 is supported.
+        maximum: 1
+        type: integer
+      reasoning_effort:
+        description: How hard the model thinks, where it can.
+        enum:
+        - minimal
+        - low
+        - medium
+        - high
+        type: string
+      stop:
+        description: Up to 4 sequences that end the answer; a string or a list of
+          strings.
+        items:
+          type: string
+        type: array
+      stream:
+        description: Answer with server-sent events.
+        type: boolean
+      temperature:
+        description: Sampling temperature.
+        maximum: 2
+        minimum: 0
+        type: number
+      tools:
+        description: 'Not supported: a request with tools gets a 400.'
+        items:
+          type: object
+        type: array
+      top_p:
+        description: Nucleus sampling.
+        maximum: 1
+        minimum: 0
+        type: number
+    required:
+    - messages
+    type: object
+  ChatMessage:
+    properties:
+      content:
+        description: Text only.
+        example: Hello!
+        type: string
+      role:
+        enum:
+        - system
+        - user
+        - assistant
+        example: user
+        type: string
+    type: object
+  Error:
+    properties:
+      attempts:
+        description: Every provider tried, when they all failed.
+        items:
+          $ref: '#/definitions/Attempt'
+        type: array
+      code:
+        description: invalid_request, request_too_large, upstream_unavailable, upstream_rejected,
+          upstream_error or internal_error.
+        type: string
+      message:
+        type: string
+      type:
+        enum:
+        - invalid_request_error
+        - upstream_error
+        - server_error
+        type: string
+    type: object
+  ErrorResponse:
+    properties:
+      error:
+        $ref: '#/definitions/Error'
+    type: object
+  Usage:
+    properties:
+      completion_tokens:
+        type: integer
+      prompt_tokens:
+        type: integer
+      total_tokens:
+        type: integer
+    type: object
+info:
+  contact: {}
+  description: OpenAI-compatible LLM gateway with retries and provider fallback.
+  license:
+    name: Apache-2.0
+  title: Switchyard API
+  version: "1.0"
+paths:
+  /docs:
+    get:
+      produces:
+      - text/html
+      responses:
+        "200":
+          description: an HTML page
+          schema:
+            type: string
+      summary: Swagger UI for this API
+      tags:
+      - docs
+  /health:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: ok
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Liveness
+      tags:
+      - health
+  /openapi.yaml:
+    get:
+      produces:
+      - application/yaml
+      responses:
+        "200":
+          description: the description, in YAML
+          schema:
+            type: string
+      summary: This API description
+      tags:
+      - docs
+  /ready:
+    get:
+      description: 503 once shutdown has begun.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: ok
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: shutting down
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Readiness
+      tags:
+      - health
+  /v1/chat/completions:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        The configured model chain answers; "model" is ignored.
+        stream=true answers with ChatCompletionChunk events, ending in [DONE].
+      parameters:
+      - description: the conversation
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/ChatCompletionRequest'
+      produces:
+      - application/json
+      - text/event-stream
+      responses:
+        "200":
+          description: OK
+          headers:
+            X-Request-ID:
+              description: request ID
+              type: string
+            X-Switchyard-Provider:
+              description: provider that answered
+              type: string
+          schema:
+            $ref: '#/definitions/ChatCompletion'
+        "400":
+          description: invalid request
+          schema:
+            $ref: '#/definitions/ErrorResponse'
+        "413":
+          description: body over 4 MiB
+          schema:
+            $ref: '#/definitions/ErrorResponse'
+        "502":
+          description: every provider failed
+          schema:
+            $ref: '#/definitions/ErrorResponse'
+      summary: Create a chat completion
+      tags:
+      - chat
+swagger: "2.0"
