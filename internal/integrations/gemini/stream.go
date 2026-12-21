@@ -3,12 +3,8 @@ package gemini
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"sync/atomic"
-	"time"
 
 	"github.com/hammadallauddin/switchyard/internal/app/provider"
 	"github.com/hammadallauddin/switchyard/internal/domain/chat"
@@ -25,84 +21,38 @@ const streamCall = "streamGenerateContent?alt=sse"
 // the answer finishes, fails or ctx is cancelled.
 func (c *Client) Stream(ctx context.Context, request chat.Request) (<-chan chat.Chunk, error) {
 	ctx, cancel := context.WithCancel(ctx)
-	response, err := c.open(ctx, cancel, request) //nolint:bodyclose // relay closes it when the stream ends
+	response, err := provider.StartStream(c.name, c.timeout, cancel, func() (*http.Response, error) {
+		return c.post(ctx, request.Model, streamCall, toWire(request))
+	})
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	chunks := make(chan chat.Chunk)
-	go c.relay(ctx, cancel, response.Body, chunks)
-	return chunks, nil
-}
-
-// open starts the streaming call and checks its status.
-func (c *Client) open(ctx context.Context, cancel context.CancelFunc, request chat.Request) (*http.Response, error) {
-	var timedOut atomic.Bool
-	if c.timeout > 0 {
-		timer := time.AfterFunc(c.timeout, func() {
-			timedOut.Store(true)
-			cancel()
-		})
-		defer timer.Stop()
-	}
-	response, err := c.post(ctx, request.Model, streamCall, toWire(request))
-	if err != nil {
-		if timedOut.Load() {
-			return nil, &provider.Error{
-				Provider:  c.name,
-				Retryable: true,
-				Err:       fmt.Errorf("no answer within %s: %w", c.timeout, context.DeadlineExceeded),
-			}
-		}
-		return nil, err
-	}
 	if response.StatusCode != http.StatusOK {
+		defer cancel()
 		defer func() { _ = response.Body.Close() }() // nothing to do if closing a read body fails
 		return nil, c.statusError(response)
 	}
-	return response, nil
+	reader := sse.NewReader(response.Body)
+	stop := func() {
+		_ = response.Body.Close() // nothing to do if closing a read body fails
+		cancel()
+	}
+	return provider.Relay(ctx, c.name, func() (chat.Chunk, bool, error) { return nextChunk(reader) }, stop), nil
 }
 
-// relay turns server-sent events into chunks until the answer finishes.
-// A stream that ends before a finish reason is an error: the answer may be
-// incomplete.
-func (c *Client) relay(ctx context.Context, cancel context.CancelFunc, body io.ReadCloser, chunks chan<- chat.Chunk) {
-	defer close(chunks)
-	defer cancel()
-	defer func() { _ = body.Close() }() // nothing to do if closing a read body fails
-	reader := sse.NewReader(body)
-	for {
-		event, err := reader.Next()
-		if errors.Is(err, io.EOF) {
-			err = fmt.Errorf("stream ended before the answer finished: %w", io.ErrUnexpectedEOF)
-		}
-		if err != nil {
-			send(ctx, chunks, chat.Chunk{Err: provider.Classify(c.name, err)})
-			return
-		}
-		var wire generateResponse
-		if err := json.Unmarshal([]byte(event.Data), &wire); err != nil {
-			send(ctx, chunks, chat.Chunk{Err: provider.Classify(c.name, fmt.Errorf("decode event: %w", err))})
-			return
-		}
-		chunk, ok := chunkFromWire(wire)
-		if !ok {
-			continue
-		}
-		if !send(ctx, chunks, chunk) || chunk.FinishReason != "" {
-			return
-		}
+// nextChunk reads and translates the next event.
+func nextChunk(reader *sse.Reader) (chat.Chunk, bool, error) {
+	event, err := reader.Next()
+	if err != nil {
+		return chat.Chunk{}, false, err
 	}
-}
-
-// send delivers chunk unless ctx is cancelled first.
-func send(ctx context.Context, chunks chan<- chat.Chunk, chunk chat.Chunk) bool {
-	select {
-	case chunks <- chunk:
-		return true
-	case <-ctx.Done():
-		return false
+	var wire generateResponse
+	if err := json.Unmarshal([]byte(event.Data), &wire); err != nil {
+		return chat.Chunk{}, false, fmt.Errorf("decode event: %w", err)
 	}
+	chunk, ok := chunkFromWire(wire)
+	return chunk, ok, nil
 }
 
 // chunkFromWire translates one streamed event. Events with no answer text
