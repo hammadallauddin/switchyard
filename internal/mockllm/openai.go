@@ -45,7 +45,10 @@ func (s *Server) handleOpenAI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	sequence := s.record(body.Model)
+	sequence, proceed := s.admit(w, r, body.Model, writeOpenAIError)
+	if !proceed {
+		return
+	}
 	stop := "stop"
 	writeJSON(w, http.StatusOK, openAIResponse{
 		ID:     fmt.Sprintf("chatcmpl-mock-%d", sequence),

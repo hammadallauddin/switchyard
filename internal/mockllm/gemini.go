@@ -54,7 +54,10 @@ func (s *Server) handleGemini(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	sequence := s.record(model)
+	sequence, proceed := s.admit(w, r, model, writeGeminiError)
+	if !proceed {
+		return
+	}
 	writeJSON(w, http.StatusOK, geminiResponse{
 		ResponseID:   fmt.Sprintf("mock-%d", sequence),
 		ModelVersion: model,

@@ -32,6 +32,7 @@ type Server struct {
 	mu      sync.Mutex
 	total   int
 	byModel map[string]int
+	faults  []*activeFault
 }
 
 // requestStats is the body of GET /_mock/requests.
@@ -55,6 +56,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/chat/completions", s.handleOpenAI)
 	mux.HandleFunc("GET /_mock/requests", s.handleRequestStats)
 	mux.HandleFunc("DELETE /_mock/requests", s.handleResetRequests)
+	mux.HandleFunc("POST /_mock/faults", s.handleAddFault)
+	mux.HandleFunc("DELETE /_mock/faults", s.handleClearFaults)
 	return mux
 }
 
