@@ -1,8 +1,7 @@
-// Command mockllm runs the stand-in LLM provider: a fake Gemini and
-// OpenAI-compatible API that the gateway calls instead of the real providers
-// in tests, the local Compose stack and the demo. Faults are injected over
-// /_mock (see internal/mockllm). It is test infrastructure, not a product
-// service.
+// Command service runs Switchyard, the LLM traffic control plane. It is
+// the project's one binary: the gateway, control plane and ledger plug
+// into it as they are built. Today it serves health checks, logs access
+// and shuts down gracefully.
 package main
 
 import (
@@ -18,20 +17,19 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hammadallauddin/switchyard/internal/mockllm"
 	"github.com/hammadallauddin/switchyard/internal/platform"
 )
 
 const (
-	serviceName = "mockllm"
-	// envProfile picks the config file (configuration-<profile>.yml).
+	serviceName = "switchyard"
+	// envProfile picks the config file (configuration-<profile>.yaml).
 	envProfile = "PROFILE"
 	// envLogLevel sets the log level (debug, info, warn, error); default info.
 	envLogLevel = "LOG_LEVEL"
 	// defaultProfile is used when PROFILE is unset.
 	defaultProfile = "local"
 	// configPathFormat locates a profile's config file from the working directory.
-	configPathFormat = "resources/configs/mockllm/configuration-%s.yml"
+	configPathFormat = "resources/config/configuration-%s.yaml"
 	// defaultDrainTimeout is how long in-flight requests get on shutdown.
 	defaultDrainTimeout = 10 * time.Second
 	// readHeaderTimeout bounds slow clients; there is no write timeout, so
@@ -40,18 +38,21 @@ const (
 )
 
 var (
-	errMissingListen  = errors.New("listen is required")
-	errNegativeDelay  = errors.New("chunk_delay must not be negative")
-	errNegativeDrain  = errors.New("drain_timeout must not be negative")
+	errMissingListen  = errors.New("server.listen is required")
+	errNegativeDrain  = errors.New("server.drain_timeout must not be negative")
 	errUnexpectedArgs = errors.New("unexpected arguments")
 )
 
-// config is configuration-<profile>.yml.
+// config is configuration-<profile>.yaml: every setting of the service,
+// one block per concern.
 type config struct {
-	source       string        // the file loaded, logged at startup; not read from YAML
+	source string       // the file loaded, logged at startup; not read from YAML
+	Server serverConfig `yaml:"server"`
+}
+
+// serverConfig is the HTTP server block.
+type serverConfig struct {
 	Listen       string        `yaml:"listen"`        // address to serve on, e.g. ":8080"
-	Reply        string        `yaml:"reply"`         // the answer to every request; empty uses the default
-	ChunkDelay   time.Duration `yaml:"chunk_delay"`   // pause between streamed chunks
 	DrainTimeout time.Duration `yaml:"drain_timeout"` // zero uses defaultDrainTimeout
 }
 
@@ -59,14 +60,14 @@ func main() {
 	logger := platform.NewLogger(serviceName, version(), os.Getenv(envLogLevel))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	if err := Run(ctx, logger, os.Args[1:], os.Getenv); err != nil {
-		logger.Error("mockllm stopped", slog.Any("error", err))
+		logger.Error("switchyard stopped", slog.Any("error", err))
 		stop() // os.Exit skips deferred calls
 		os.Exit(1)
 	}
 	stop()
 }
 
-// Run loads the config and serves the mock until ctx is done. args may hold
+// Run loads the config and serves until ctx is done. args may hold
 // -config <path>; without it the PROFILE env var picks the file.
 func Run(ctx context.Context, logger *slog.Logger, args []string, getenv func(string) string) error {
 	cfg, err := loadConfig(args, getenv)
@@ -75,23 +76,22 @@ func Run(ctx context.Context, logger *slog.Logger, args []string, getenv func(st
 	}
 	health := platform.NewHealth(nil)
 	mux := http.NewServeMux()
-	mux.Handle("/", mockllm.NewServer(mockllm.Config{Reply: cfg.Reply, ChunkDelay: cfg.ChunkDelay}).Handler())
 	mux.Handle("GET /healthz", health)
 	mux.Handle("GET /readyz", health)
 	server := &http.Server{
-		Addr:              cfg.Listen,
+		Addr:              cfg.Server.Listen,
 		Handler:           platform.AccessLog(logger, "/healthz", "/readyz")(mux),
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
-	logger.Info("mockllm listening", slog.String("addr", cfg.Listen), slog.String("config", cfg.source))
+	logger.Info("switchyard listening", slog.String("addr", cfg.Server.Listen), slog.String("config", cfg.source))
 	go func() {
 		<-ctx.Done()
 		health.SetNotReady()
 	}()
-	if err := platform.ListenAndServe(ctx, server, cfg.DrainTimeout); err != nil {
+	if err := platform.ListenAndServe(ctx, server, cfg.Server.DrainTimeout); err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
-	logger.Info("mockllm stopped cleanly")
+	logger.Info("switchyard stopped cleanly")
 	return nil
 }
 
@@ -113,8 +113,8 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	if err := platform.LoadYAML(*path, &cfg); err != nil {
 		return config{}, err
 	}
-	if cfg.DrainTimeout == 0 {
-		cfg.DrainTimeout = defaultDrainTimeout
+	if cfg.Server.DrainTimeout == 0 {
+		cfg.Server.DrainTimeout = defaultDrainTimeout
 	}
 	return cfg, cfg.validate()
 }
@@ -122,13 +122,10 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 // validate reports every invalid setting.
 func (c config) validate() error {
 	var errs []error
-	if c.Listen == "" {
+	if c.Server.Listen == "" {
 		errs = append(errs, errMissingListen)
 	}
-	if c.ChunkDelay < 0 {
-		errs = append(errs, errNegativeDelay)
-	}
-	if c.DrainTimeout < 0 {
+	if c.Server.DrainTimeout < 0 {
 		errs = append(errs, errNegativeDrain)
 	}
 	return errors.Join(errs...)

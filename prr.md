@@ -14,10 +14,10 @@ A living document: update it in the same pull request as any change to architect
 | Security | Images: distroless, non-root (UID 1000), run with a read-only filesystem and no capabilities; private docs excluded from the build context | `Dockerfile`, `.dockerignore` |
 | Security | Provider API keys held as `platform.Secret`, so logged configs never show them | `internal/app/provider/factory.go` |
 | Reliability | Every provider failure is classified retryable or not, with the provider's requested wait | `internal/app/provider/provider.go`, `internal/integrations/` |
-| Reliability | Failures can be injected on demand (status, delay, cut stream) to prove failover | `internal/mockllm/faults.go` |
+| Reliability | Failures can be injected on demand (status, delay, cut stream) to prove failover | `internal/mock/llm/faults.go` |
 | Reliability | Streams: a cut or truncated stream is a retryable error chunk, never a silent short answer; cancelling the client stops the upstream call; the timeout bounds time to first byte only | `internal/app/provider/stream.go` |
 | Reliability | SSE lines capped at 1 MiB, so a broken upstream cannot exhaust memory | `internal/infra/sse/reader.go` |
-| Observability | Each service logs the config file it loaded at startup | `cmd/mockllm/main.go` |
+| Observability | The service logs the config file it loaded at startup | `cmd/service/main.go` |
 | Operations | Required checks on `main`: lint, unit-tests, e2e-tests, quality-gate (≥ 80%), image-scan, secret-scan, vulnerability-scan, code-security-scan | `.github/rulesets/protect-main.json` |
 
 ## Review history

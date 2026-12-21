@@ -171,13 +171,10 @@ jobs:
               --severity HIGH,CRITICAL --ignore-unfixed --no-progress "$1"
           }
           built=0
-          # Go services share the root Dockerfile; SERVICE picks the binary.
+          # The root Dockerfile builds the one Go binary, cmd/service.
           if [ -f Dockerfile ]; then
-            for d in cmd/*/; do
-              svc="$(basename "$d")"
-              docker build --build-arg SERVICE="$svc" --target run -t "switchyard-$svc:ci" .
-              scan "switchyard-$svc:ci"; built=1
-            done
+            docker build --target run -t switchyard:ci .
+            scan switchyard:ci; built=1
           fi
           # Non-Go images keep their own Dockerfiles.
           for f in deploy/docker/*.Dockerfile; do

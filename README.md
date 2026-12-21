@@ -18,7 +18,7 @@
 |---|---|
 | `internal/platform`: config loading, secrets that never print, structured logging with redaction, health checks, graceful HTTP shutdown | Gateway, control plane, ledger, console |
 | Provider layer: a provider-neutral chat model, a provider factory, and Gemini, OpenAI-compatible and Anthropic adapters, each answering whole or streamed | Failover routing, the gateway's HTTP API |
-| `mockllm`: a stand-in LLM provider for tests, with fault injection; one Dockerfile for every service | Docker Compose stack, observability stack, load and chaos tests |
+| The service binary (`cmd/service`): health checks, access log, graceful shutdown, one config file per profile; a mock LLM provider for tests, with fault injection; the Dockerfile | Docker Compose stack, observability stack, load and chaos tests |
 | CI: lint, unit and e2e tests, SonarQube quality gate (≥ 80% coverage), image, secret, dependency and code security scans | |
 
 ## Why Switchyard
@@ -81,18 +81,15 @@ Every adapter streams. Chunks arrive on a channel; the last one carries the fini
 
 Every failure is classified as retryable (408, 429, 5xx, timeouts, dropped connections) or not (other 4xx, a cancelled request), and keeps the wait the provider asked for (`Retry-After`, Gemini's `RetryInfo`), so the router can retry, fall back or stop. A prompt Gemini blocks is an answer with `finish_reason: content_filter`, not an error.
 
-### mockllm: the stand-in provider
+### The mock provider
 
-`mockllm` pretends to be Gemini and an OpenAI-compatible server, so tests, the local stack and the demo run without API keys and cost nothing. It is test infrastructure, not part of the product. It answers with a fixed reply (streamed word by word when asked), counts tokens as characters ÷ 4, and can be told to fail:
+`internal/mock/llm` pretends to be Gemini and an OpenAI-compatible server, so tests run without API keys and cost nothing. It is test infrastructure, not part of the product, and has no binary: tests start it in-process (`httptest.NewServer(llm.NewServer(llm.Config{}).Handler())`). It answers with a fixed reply (streamed word by word when asked), counts tokens as characters ÷ 4, and can be told to fail over HTTP:
 
 ```sh
-docker build --build-arg SERVICE=mockllm -t switchyard-mockllm .
-docker run --rm -p 8080:8080 switchyard-mockllm
-
 # The next two requests for gemini-3.6-flash get a 429, as if its quota ran out.
-curl -X POST localhost:8080/_mock/faults -d '{"match": "gemini-3.6-flash", "status": 429, "times": 2}'
+POST /_mock/faults   {"match": "gemini-3.6-flash", "status": 429, "times": 2}
 # Which models were called, and how often.
-curl localhost:8080/_mock/requests
+GET  /_mock/requests
 ```
 
 | Fault field | Meaning |
@@ -113,7 +110,26 @@ You need Go 1.27, `make` (Windows: `winget install ezwinports.make`, or WSL) and
 git clone git@github.com:hammadallauddin/switchyard.git
 cd switchyard
 make all
+
+# Run it locally, in Docker, with the local profile:
+docker build -t switchyard .
+docker run --rm -p 8080:8080 switchyard
+curl localhost:8080/healthz
 ```
+
+### Configuration
+
+The project has **one config file per profile** in `resources/config/`: `configuration-local.yaml` (a developer machine, running in Docker; the default) and `configuration-test.yaml` (the e2e tests). `staging` and `prod` come with a deployment target. Each file holds every setting of the service, in blocks such as `server:`, and says at the top which environment it is for. `PROFILE` picks the file; `-config <path>` overrides it. Unknown keys are errors, and the service logs which file it loaded. Files name the env var that holds a secret, never the secret.
+
+### Secrets
+
+Secrets (provider API keys, later database passwords) never go in config files, the image or git. A config file names the environment variable that holds each one, and the service reads it at startup into a `platform.Secret`, which prints as `[REDACTED]` in logs. Where the variables come from:
+
+| Where | Source |
+|---|---|
+| Local (Docker) | a git-ignored `.env` file: `docker run --env-file .env …` (`.env` is also kept out of the image's build context) |
+| CI | GitHub Actions secrets |
+| staging / prod | the platform's secret store, injected as env vars |
 
 ## Testing
 
@@ -125,24 +141,24 @@ make all
 | End to end | `make test-e2e` | yes |
 | Coverage (fails under 80%) | `make cover` | no |
 | Everything a PR needs (all of the above that don't need Docker) | `make all` | no |
-| Unit tests with the race detector, in a container | `docker build --target tests --build-arg SERVICE=mockllm .` | yes |
+| Unit tests with the race detector, in a container | `docker build --target tests .` | yes |
 
 The race detector needs a C compiler. CI on Linux always runs with `-race`; on Windows without a compiler, `make test` runs without it and says so, and the Docker `tests` stage gives the same race-checked run on any machine.
 
 ## Project structure
 
 ```text
-cmd/mockllm/                     the stand-in provider binary (main.go wiring, main_test.go end-to-end spec)
+cmd/service/                     the one Switchyard binary (main.go wiring, main_test.go end-to-end spec)
 internal/domain/chat/            provider-neutral chat request, response, stream chunk and token usage
 internal/app/provider/           the Provider port, its error classification and the provider factory
 internal/infra/sse/              server-sent events: reader for provider streams, writer for clients
 internal/integrations/anthropic/ Anthropic Messages adapter
 internal/integrations/gemini/    Google Gemini adapter
 internal/integrations/openaicompat/  OpenAI and OpenAI-compatible adapter
-internal/mockllm/                the stand-in provider: fake APIs, request counts, fault injection
+internal/mock/llm/               the stand-in provider: fake APIs, request counts, fault injection (mock servers live under internal/mock/)
 internal/platform/               shared plumbing: config, secrets, logging, health, graceful shutdown
-resources/configs/<service>/     one YAML config per service per profile
-Dockerfile                       one image recipe for every service (build, tests, run stages)
+resources/config/                one config file per profile: configuration-<profile>.yaml
+Dockerfile                       the Switchyard image (build, tests, run stages)
 ```
 
 New code follows the layered layout in [CONTRIBUTING.md](CONTRIBUTING.md#3-where-code-goes); folders are added when the first code needs them.

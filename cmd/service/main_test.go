@@ -1,0 +1,128 @@
+//go:build e2e
+
+// Package main_test runs the service's Run end to end: config loading,
+// health checks, readiness during shutdown and a clean stop.
+package main_test
+
+import (
+	"context"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	main "github.com/hammadallauddin/switchyard/cmd/service"
+)
+
+const (
+	waitFor = 5 * time.Second
+	tick    = 20 * time.Millisecond
+)
+
+// freeAddr returns a localhost address with a port nothing listens on.
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := listener.Addr().String()
+	require.NoError(t, listener.Close())
+	return addr
+}
+
+// writeConfig writes a config file and returns its path.
+func writeConfig(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "configuration-test.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600)) //nolint:gosec // path is under t.TempDir()
+	return path
+}
+
+func quietLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
+
+func noEnv(string) string { return "" }
+
+func status(t *testing.T, url string) int {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+	require.NoError(t, err)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return 0
+	}
+	_ = response.Body.Close()
+	return response.StatusCode
+}
+
+// runUntilHealthy runs the service with the config at path, waits for
+// /healthz, then stops it and requires a clean shutdown.
+func runUntilHealthy(t *testing.T, addr, path string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- main.Run(ctx, quietLogger(), []string{"-config", path}, noEnv) }()
+	baseURL := "http://" + addr
+
+	require.Eventually(t, func() bool { return status(t, baseURL+"/healthz") == http.StatusOK }, waitFor, tick)
+	assert.Equal(t, http.StatusOK, status(t, baseURL+"/readyz"))
+
+	cancel()
+	select {
+	case err := <-done:
+		require.NoError(t, err, "Run returns nil after a clean shutdown")
+	case <-time.After(waitFor):
+		t.Fatal("Run did not stop after cancel")
+	}
+}
+
+// shipped is the path of a profile's config file in the repository.
+func shipped(profile string) string {
+	return filepath.Join("..", "..", "resources", "config", "configuration-"+profile+".yaml")
+}
+
+// TestE2E_RunsWithTheTestProfile boots the service with the shipped test
+// config. It is the only test on that config's fixed port.
+func TestE2E_RunsWithTheTestProfile(t *testing.T) {
+	t.Parallel()
+	runUntilHealthy(t, "127.0.0.1:18080", shipped("test"))
+}
+
+func TestE2E_LocalConfigIsValid(t *testing.T) {
+	t.Parallel()
+	content, err := os.ReadFile(shipped("local"))
+	require.NoError(t, err)
+	addr := freeAddr(t)
+	listen := regexp.MustCompile(`(?m)^(\s*listen:).*$`)
+	local := listen.ReplaceAllString(string(content), "${1} "+addr) // only the port changes
+	runUntilHealthy(t, addr, writeConfig(t, local))
+}
+
+func TestE2E_RejectsBadConfig(t *testing.T) {
+	t.Parallel()
+	configFile := func(content string) []string { return []string{"-config", writeConfig(t, content)} }
+	tests := map[string]struct {
+		args    []string
+		wantErr string
+	}{
+		"missing file":    {args: []string{"-config", filepath.Join(t.TempDir(), "absent.yaml")}, wantErr: "read config"},
+		"unknown key":     {args: configFile("server:\n  listen: :0\n  port: 80\n"), wantErr: "port"},
+		"every failure":   {args: configFile("server:\n  drain_timeout: -1s\n"), wantErr: "server.drain_timeout"},
+		"no listen":       {args: configFile("server:\n  drain_timeout: 1s\n"), wantErr: "server.listen"},
+		"unknown flag":    {args: []string{"-port", "80"}, wantErr: "parse flags"},
+		"stray argument":  {args: append(configFile("server:\n  listen: :0\n"), "extra"), wantErr: "unexpected arguments"},
+		"profile default": {args: nil, wantErr: "resources/config/configuration-local.yaml"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := main.Run(t.Context(), quietLogger(), tc.args, noEnv)
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}

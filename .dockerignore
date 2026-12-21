@@ -4,3 +4,5 @@
 .github/
 bin/
 coverage/
+.env
+*.env
