@@ -9,8 +9,12 @@ import (
 
 // openAIRequest is the part of a chat completions body the mock reads.
 type openAIRequest struct {
-	Model    string          `json:"model"`
-	Messages []openAIMessage `json:"messages"`
+	Model         string          `json:"model"`
+	Messages      []openAIMessage `json:"messages"`
+	Stream        bool            `json:"stream"`
+	StreamOptions struct {
+		IncludeUsage bool `json:"include_usage"`
+	} `json:"stream_options"`
 }
 
 type openAIMessage struct {
@@ -32,6 +36,26 @@ type openAIChoice struct {
 	FinishReason *string        `json:"finish_reason"`
 }
 
+// openAIChunk is one chat.completion.chunk stream event.
+type openAIChunk struct {
+	ID      string              `json:"id"`
+	Object  string              `json:"object"`
+	Model   string              `json:"model"`
+	Choices []openAIChunkChoice `json:"choices"`
+	Usage   *openAIUsage        `json:"usage,omitempty"`
+}
+
+type openAIChunkChoice struct {
+	Index        int         `json:"index"`
+	Delta        openAIDelta `json:"delta"`
+	FinishReason *string     `json:"finish_reason"`
+}
+
+type openAIDelta struct {
+	Role    string `json:"role,omitempty"`
+	Content string `json:"content,omitempty"`
+}
+
 type openAIUsage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
@@ -45,13 +69,18 @@ func (s *Server) handleOpenAI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	sequence, proceed := s.admit(w, r, body.Model, writeOpenAIError)
-	if !proceed {
+	admitted := s.admit(w, r, body.Model, writeOpenAIError)
+	if !admitted.proceed {
+		return
+	}
+	id := fmt.Sprintf("chatcmpl-mock-%d", admitted.sequence)
+	if body.Stream {
+		s.streamEvents(w, r, admitted.fault, s.openAIEvents(id, body), true)
 		return
 	}
 	stop := "stop"
 	writeJSON(w, http.StatusOK, openAIResponse{
-		ID:     fmt.Sprintf("chatcmpl-mock-%d", sequence),
+		ID:     id,
 		Object: "chat.completion",
 		Model:  body.Model,
 		Choices: []openAIChoice{{
@@ -71,4 +100,26 @@ func (s *Server) openAIUsage(body openAIRequest) *openAIUsage {
 	usage := openAIUsage{PromptTokens: tokens(prompt.String()), CompletionTokens: tokens(s.config.Reply)}
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	return &usage
+}
+
+// openAIEvents is the reply as stream events: one per word (the first also
+// names the role), a finish event, and a usage event when asked for.
+func (s *Server) openAIEvents(id string, body openAIRequest) []any {
+	chunk := func(choices []openAIChunkChoice, usage *openAIUsage) openAIChunk {
+		return openAIChunk{ID: id, Object: "chat.completion.chunk", Model: body.Model, Choices: choices, Usage: usage}
+	}
+	var events []any
+	for index, word := range pieces(s.config.Reply) {
+		delta := openAIDelta{Content: word}
+		if index == 0 {
+			delta.Role = "assistant"
+		}
+		events = append(events, chunk([]openAIChunkChoice{{Delta: delta}}, nil))
+	}
+	stop := "stop"
+	events = append(events, chunk([]openAIChunkChoice{{FinishReason: &stop}}, nil))
+	if body.StreamOptions.IncludeUsage {
+		events = append(events, chunk([]openAIChunkChoice{}, s.openAIUsage(body)))
+	}
+	return events
 }

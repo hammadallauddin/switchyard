@@ -115,23 +115,28 @@ func (s *Server) takeFault(model string) (Fault, bool) {
 	return Fault{}, false
 }
 
-// admit counts a request for model and applies any fault. It returns the
-// request's sequence number and false when the response is already written
-// or the client has gone.
-func (s *Server) admit(w http.ResponseWriter, r *http.Request, model string, writeError errorWriter) (int, bool) {
+// admission is the outcome of admit for one request.
+type admission struct {
+	sequence int   // the request's number, used in response ids
+	fault    Fault // the fault applied, zero if none; streams read CutAfterChunks
+	proceed  bool  // false when the response is already written or the client has gone
+}
+
+// admit counts a request for model and applies any delay or status fault.
+func (s *Server) admit(w http.ResponseWriter, r *http.Request, model string, writeError errorWriter) admission {
 	sequence := s.record(model)
 	fault, found := s.takeFault(model)
 	if !found {
-		return sequence, true
+		return admission{sequence: sequence, proceed: true}
 	}
 	if fault.DelayMS > 0 && !wait(r, time.Duration(fault.DelayMS)*time.Millisecond) {
-		return sequence, false
+		return admission{sequence: sequence, fault: fault}
 	}
 	if fault.Status != 0 {
 		writeError(w, fault.Status)
-		return sequence, false
+		return admission{sequence: sequence, fault: fault}
 	}
-	return sequence, true
+	return admission{sequence: sequence, fault: fault, proceed: true}
 }
 
 // wait pauses for delay; it returns false if the client hangs up first.
