@@ -6,14 +6,16 @@ import "github.com/hammadallauddin/switchyard/internal/domain/chat"
 // max_completion_tokens (max_tokens is deprecated there and rejected by its
 // reasoning models); other compatible servers still read max_tokens.
 type chatRequest struct {
-	Model               string    `json:"model"`
-	Messages            []message `json:"messages"`
-	MaxTokens           int       `json:"max_tokens,omitempty"`
-	MaxCompletionTokens int       `json:"max_completion_tokens,omitempty"`
-	Temperature         *float64  `json:"temperature,omitempty"`
-	TopP                *float64  `json:"top_p,omitempty"`
-	Stop                []string  `json:"stop,omitempty"`
-	ReasoningEffort     string    `json:"reasoning_effort,omitempty"`
+	Model               string         `json:"model"`
+	Messages            []message      `json:"messages"`
+	MaxTokens           int            `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int            `json:"max_completion_tokens,omitempty"`
+	Temperature         *float64       `json:"temperature,omitempty"`
+	TopP                *float64       `json:"top_p,omitempty"`
+	Stop                []string       `json:"stop,omitempty"`
+	ReasoningEffort     string         `json:"reasoning_effort,omitempty"`
+	Stream              bool           `json:"stream,omitempty"`
+	StreamOptions       *streamOptions `json:"stream_options,omitempty"`
 }
 
 type message struct {
@@ -75,17 +77,30 @@ func toWire(request chat.Request, openAI bool) chatRequest {
 	return body
 }
 
+// streamOptions asks for a final usage-only chunk in a stream.
+type streamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
+// streamChunk is one event of a streamed chat completion. The usage-only
+// chunk at the end has no choices.
+type streamChunk struct {
+	Choices []streamChoice `json:"choices"`
+	Usage   *usage         `json:"usage"`
+}
+
+type streamChoice struct {
+	Delta        message `json:"delta"`
+	FinishReason string  `json:"finish_reason"`
+}
+
 // fromWire translates a response, using the first choice.
 func fromWire(body chatResponse, requestedModel string) chat.Response {
 	response := chat.Response{
 		ID:           body.ID,
 		Model:        body.Model,
 		FinishReason: chat.FinishStop,
-		Usage: chat.Usage{
-			PromptTokens:     body.Usage.PromptTokens,
-			CompletionTokens: body.Usage.CompletionTokens,
-			ReasoningTokens:  body.Usage.CompletionTokensDetails.ReasoningTokens,
-		},
+		Usage:        toUsage(body.Usage),
 	}
 	if response.Model == "" {
 		response.Model = requestedModel
@@ -95,6 +110,16 @@ func fromWire(body chatResponse, requestedModel string) chat.Response {
 		response.FinishReason = mapFinishReason(body.Choices[0].FinishReason)
 	}
 	return response
+}
+
+// toUsage translates token counts; reasoning tokens are already inside
+// the completion tokens.
+func toUsage(wire usage) chat.Usage {
+	return chat.Usage{
+		PromptTokens:     wire.PromptTokens,
+		CompletionTokens: wire.CompletionTokens,
+		ReasoningTokens:  wire.CompletionTokensDetails.ReasoningTokens,
+	}
 }
 
 // mapFinishReason maps OpenAI's finish reasons; tool calls are out of scope

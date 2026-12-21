@@ -232,13 +232,6 @@ func TestFromWire_NoChoices(t *testing.T) {
 	assert.Equal(t, chat.Response{ID: "x", Model: testModel, FinishReason: chat.FinishStop}, response)
 }
 
-func TestStream_NotSupportedYet(t *testing.T) {
-	t.Parallel()
-	client, _ := fakeServer(t, TypeOpenAI, testKey)
-	_, err := client.Stream(t.Context(), sayHi())
-	require.ErrorIs(t, err, provider.ErrStreamingUnsupported)
-}
-
 // replyWith starts a server that answers every request with status, the
 // given headers and body, and returns an openai client for it.
 func replyWith(t *testing.T, status int, headers map[string]string, body string) *Client {
