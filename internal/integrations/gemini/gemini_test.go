@@ -247,13 +247,6 @@ func TestMapFinishReason(t *testing.T) {
 	}
 }
 
-func TestStream_NotSupportedYet(t *testing.T) {
-	t.Parallel()
-	client, _ := fakeGemini(t, okResponse)
-	_, err := client.Stream(context.Background(), chat.Request{})
-	require.ErrorIs(t, err, provider.ErrStreamingUnsupported)
-}
-
 const quotaExceeded = `{"error": {
   "code": 429,
   "message": "Resource has been exhausted (e.g. check quota).",

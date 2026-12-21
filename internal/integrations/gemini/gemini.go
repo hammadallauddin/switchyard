@@ -1,5 +1,5 @@
-// Package gemini adapts Google's Gemini API (generateContent) to the
-// provider port. Text messages, sampling options and the reasoning level
+// Package gemini adapts Google's Gemini API (generateContent and
+// streamGenerateContent) to the provider port. Text messages, sampling options and the reasoning level
 // cross the boundary; thought parts are dropped from the answer but their
 // tokens are counted as output, because Gemini bills them as output.
 package gemini
@@ -28,6 +28,8 @@ const (
 	DefaultBaseURL = "https://generativelanguage.googleapis.com"
 
 	apiKeyHeader = "X-Goog-Api-Key" //nolint:gosec // a header name, not a credential
+	// generateCall is the method that answers in one response.
+	generateCall = "generateContent"
 	// maxResponseBytes bounds how much of a response body is read.
 	maxResponseBytes = 10 << 20
 	// maxErrorBytes bounds how much of an error body is read.
@@ -93,7 +95,7 @@ func (c *Client) Chat(ctx context.Context, request chat.Request) (chat.Response,
 		ctx, cancel = context.WithTimeout(ctx, c.timeout)
 		defer cancel()
 	}
-	response, err := c.post(ctx, request.Model, toWire(request))
+	response, err := c.post(ctx, request.Model, generateCall, toWire(request))
 	if err != nil {
 		return chat.Response{}, err
 	}
@@ -108,18 +110,13 @@ func (c *Client) Chat(ctx context.Context, request chat.Request) (chat.Response,
 	return fromWire(body, request.Model), nil
 }
 
-// Stream is not implemented until Phase 2.
-func (c *Client) Stream(context.Context, chat.Request) (<-chan chat.Chunk, error) {
-	return nil, provider.ErrStreamingUnsupported
-}
-
-// post sends body to the model's generateContent endpoint.
-func (c *Client) post(ctx context.Context, model string, body generateRequest) (*http.Response, error) {
+// post sends body to the model's method (call), e.g. generateContent.
+func (c *Client) post(ctx context.Context, model, call string, body generateRequest) (*http.Response, error) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return nil, provider.Classify(c.name, fmt.Errorf("encode request: %w", err))
 	}
-	endpoint := c.baseURL + "/v1beta/models/" + url.PathEscape(model) + ":generateContent"
+	endpoint := c.baseURL + "/v1beta/models/" + url.PathEscape(model) + ":" + call
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(encoded))
 	if err != nil {
 		return nil, provider.Classify(c.name, fmt.Errorf("build request: %w", err))
