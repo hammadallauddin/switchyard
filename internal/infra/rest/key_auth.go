@@ -20,7 +20,7 @@ type keySource interface {
 
 // KeyAuth guards the gateway: callers send "Authorization: Bearer <team
 // API key>". The key is checked against the in-memory access snapshot, and
-// the caller's team is put in the request context for the handlers.
+// the caller (key and team) is put in the request context for the handlers.
 type KeyAuth struct {
 	keys keySource
 	now  func() time.Time
@@ -31,13 +31,13 @@ func NewKeyAuth(keys keySource, now func() time.Time) *KeyAuth {
 	return &KeyAuth{keys: keys, now: now}
 }
 
-// teamKey is the context key of the caller's team.
-type teamKey struct{}
+// callerKey is the context key of the caller.
+type callerKey struct{}
 
-// TeamFrom returns the team KeyAuth authenticated, if any.
-func TeamFrom(ctx context.Context) (access.Team, bool) {
-	team, ok := ctx.Value(teamKey{}).(access.Team)
-	return team, ok
+// CallerFrom returns the caller KeyAuth authenticated, if any.
+func CallerFrom(ctx context.Context) (access.Caller, bool) {
+	caller, ok := ctx.Value(callerKey{}).(access.Caller)
+	return caller, ok
 }
 
 // guard lets a request through to next only with an active team key.
@@ -50,11 +50,11 @@ func (a *KeyAuth) guard(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		given, ok := strings.CutPrefix(r.Header.Get("Authorization"), bearerPrefix)
-		team, err := snapshot.Authenticate(given, a.now())
+		caller, err := snapshot.Authenticate(given, a.now())
 		if !ok || err != nil {
 			writeError(w, http.StatusUnauthorized, codeInvalidAPIKey, "invalid API key")
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), teamKey{}, team)))
+		next(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, caller)))
 	}
 }

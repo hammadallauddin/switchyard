@@ -29,14 +29,15 @@ func NewRateLimit(limiter teamLimiter, log *slog.Logger) *RateLimit {
 	return &RateLimit{limiter: limiter, log: log}
 }
 
-// guard runs after KeyAuth, which puts the team in the context.
+// guard runs after KeyAuth, which puts the caller in the context.
 func (l *RateLimit) guard(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		team, ok := TeamFrom(r.Context())
+		caller, ok := CallerFrom(r.Context())
 		if !ok {
 			next(w, r) // no team, nothing to limit (keys are off)
 			return
 		}
+		team := caller.Team
 		allowed, wait, err := l.limiter.Allow(r.Context(), team.ID, team.Limits)
 		if err != nil {
 			l.log.WarnContext(r.Context(), "rate limiter unavailable; letting the request through",

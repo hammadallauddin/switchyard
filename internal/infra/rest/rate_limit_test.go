@@ -36,8 +36,10 @@ func serveLimited(t *testing.T, limiter *fakeLimiter, logs *bytes.Buffer, withTe
 	t.Helper()
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", nil)
 	if withTeam {
-		team := access.Team{ID: "team-1", Slug: "support-assist", Limits: tenancy.Limits{RPS: 1, Burst: 1}}
-		request = request.WithContext(context.WithValue(request.Context(), teamKey{}, team))
+		caller := access.Caller{KeyID: "key-1", Team: access.Team{
+			ID: "team-1", Slug: "support-assist", Limits: tenancy.Limits{RPS: 1, Burst: 1},
+		}}
+		request = request.WithContext(context.WithValue(request.Context(), callerKey{}, caller))
 	}
 	recorder := httptest.NewRecorder()
 	guard := NewRateLimit(limiter, slog.New(slog.NewJSONHandler(logs, nil))).guard

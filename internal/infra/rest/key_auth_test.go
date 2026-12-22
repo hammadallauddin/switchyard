@@ -29,14 +29,14 @@ func testKeys() fixedKeys {
 	}})}
 }
 
-// teamEcho answers 200 with the authenticated team's slug.
+// teamEcho answers 200 with the caller's key and team slug.
 func teamEcho(w http.ResponseWriter, r *http.Request) {
-	team, ok := TeamFrom(r.Context())
+	caller, ok := CallerFrom(r.Context())
 	if !ok {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	_, _ = w.Write([]byte(team.Slug))
+	_, _ = w.Write([]byte(caller.KeyID + " " + caller.Team.Slug))
 }
 
 func TestKeyAuth_Guard(t *testing.T) {
@@ -71,7 +71,7 @@ func TestKeyAuth_Guard(t *testing.T) {
 
 			require.Equal(t, tc.wantStatus, recorder.Code, recorder.Body.String())
 			if tc.wantCode == "" {
-				assert.Equal(t, "support-assist", recorder.Body.String())
+				assert.Equal(t, "key-1 support-assist", recorder.Body.String())
 				return
 			}
 			var body errorBody
@@ -84,9 +84,9 @@ func TestKeyAuth_Guard(t *testing.T) {
 	}
 }
 
-func TestTeamFrom_NoTeamWithoutTheGuard(t *testing.T) {
+func TestCallerFrom_NoCallerWithoutTheGuard(t *testing.T) {
 	t.Parallel()
-	_, ok := TeamFrom(t.Context())
+	_, ok := CallerFrom(t.Context())
 	assert.False(t, ok)
 }
 

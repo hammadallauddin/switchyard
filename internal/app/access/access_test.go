@@ -59,7 +59,7 @@ func TestSnapshot_Authenticate(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, testTeam(), got)
+			assert.Equal(t, Caller{KeyID: "key-1", Team: testTeam()}, got)
 		})
 	}
 }

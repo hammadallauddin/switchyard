@@ -25,6 +25,12 @@ type Team struct {
 	BudgetMicros int64 // monthly budget; 0 means none
 }
 
+// Caller is who made a request: the key it used and that key's team.
+type Caller struct {
+	KeyID string
+	Team  Team
+}
+
 // Credential is an active key with its team, as the Loader reads it.
 type Credential struct {
 	KeyID     string
@@ -53,14 +59,15 @@ func NewSnapshot(credentials []Credential) *Snapshot {
 	return &Snapshot{byHash: byHash}
 }
 
-// Authenticate returns the team of the key plaintext at now. The lookup is
-// by SHA-256 of the key, so its timing reveals nothing about stored keys.
-func (s *Snapshot) Authenticate(plaintext string, now time.Time) (Team, error) {
+// Authenticate returns the caller holding the key plaintext at now. The
+// lookup is by SHA-256 of the key, so its timing reveals nothing about
+// stored keys.
+func (s *Snapshot) Authenticate(plaintext string, now time.Time) (Caller, error) {
 	credential, ok := s.byHash[tenancy.HashKey(plaintext)]
 	if !ok || (credential.ExpiresAt != nil && !now.Before(*credential.ExpiresAt)) {
-		return Team{}, ErrInvalidKey
+		return Caller{}, ErrInvalidKey
 	}
-	return credential.Team, nil
+	return Caller{KeyID: credential.KeyID, Team: credential.Team}, nil
 }
 
 // Len is the number of active keys.
