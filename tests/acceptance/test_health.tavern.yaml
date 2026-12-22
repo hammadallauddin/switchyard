@@ -6,7 +6,22 @@ includes:
   - !include config/common.yaml
 
 stages:
-  - type: ref
-    id: health
-  - type: ref
-    id: ready
+  - name: GET /health answers ok
+    request:
+      url: "{base_url}/health"
+      method: GET
+      timeout: !int "{timeout}"
+    response:
+      status_code: 200
+      json:
+        status: ok
+
+  - name: GET /ready answers ok
+    request:
+      url: "{base_url}/ready"
+      method: GET
+      timeout: !int "{timeout}"
+    response:
+      status_code: 200
+      json:
+        status: ok

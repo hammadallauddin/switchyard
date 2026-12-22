@@ -14,19 +14,19 @@ RACE ?=
 # The image's name, and the most it may weigh, in MB.
 IMAGE        ?= switchyard
 IMAGE_MAX_MB ?= 30
-# Where the acceptance tests point: local (make run) or staging (Render).
+# Where the acceptance tests point: tests/acceptance/config/configuration-$(ENV).yaml.
 ENV            ?= local
 TAVERN_VERSION ?= 4.0.2
 
 .PHONY: help all fmt tidy docs lint build docker run \
-	test test-integration test-e2e test-acceptance cover clean
+	test test-integration test-e2e test-acceptance acceptance-coverage cover clean
 
 # ---- Everyday ---------------------------------------------------------------
 
 help: ## List the targets.
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
 
-all: clean tidy docs lint test cover build ## Everything a PR needs, no Docker.
+all: clean tidy docs lint test acceptance-coverage cover build ## Everything a PR needs, no Docker.
 
 # ---- Code -------------------------------------------------------------------
 
@@ -61,9 +61,9 @@ run: ## Run the image on :8080 with the local profile; keys come from .env.
 
 # ---- Tests ------------------------------------------------------------------
 
-test: ## Unit tests; coverage data in coverage/unit.
+test: ## Unit tests (not acceptance-coverage, its own step); coverage data in coverage/unit.
 	@rm -rf coverage/unit && mkdir -p coverage/unit
-	$(GO) test $(RACE) -cover -coverpkg=./internal/... ./... -args -test.gocoverdir="$(CURDIR)/coverage/unit"
+	$(GO) test $(RACE) -skip '^TestAcceptance_' -cover -coverpkg=./internal/... ./... -args -test.gocoverdir="$(CURDIR)/coverage/unit"
 
 test-integration: ## Integration tests (needs Docker); coverage data in coverage/integration.
 	@rm -rf coverage/integration && mkdir -p coverage/integration
@@ -72,11 +72,14 @@ test-integration: ## Integration tests (needs Docker); coverage data in coverage
 test-e2e: ## End-to-end spec: the real service against the mock provider.
 	$(GO) test -tags=e2e -count=1 ./cmd/service/
 
-test-acceptance: ## YAML acceptance tests (pytest + Tavern, in Docker) against a running service: ENV=local|staging.
+test-acceptance: ## YAML acceptance tests (pytest + Tavern, in Docker) against a running service: ENV=local.
 	MSYS_NO_PATHCONV=1 docker run --rm --add-host=host.docker.internal:host-gateway \
 		-v "$(CURDIR)/tests/acceptance:/acceptance:ro" -w /acceptance python:3.13-slim sh -c \
 		'pip install -q --root-user-action=ignore tavern==$(TAVERN_VERSION) && \
 		pytest -p no:cacheprovider -v --tavern-global-cfg config/configuration-$(ENV).yaml'
+
+acceptance-coverage: ## Check, without running them, that the acceptance tests expect every documented response.
+	$(GO) test -count=1 -run TestAcceptance_CoversEveryDocumentedResponse -v ./internal/infra/rest/
 
 cover: ## Merge the coverage data; fail under COVER_MIN percent.
 	$(GO) tool covdata textfmt -o coverage/coverage.out \

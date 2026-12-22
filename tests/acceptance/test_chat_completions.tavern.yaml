@@ -7,8 +7,34 @@ includes:
   - !include config/common.yaml
 
 stages:
-  - type: ref
-    id: chat
+  - name: POST /v1/chat/completions answers, naming the model and provider
+    request:
+      url: "{base_url}/v1/chat/completions"
+      method: POST
+      timeout: !int "{timeout}"
+      headers:
+        X-Request-ID: "{request_id}"
+      json:
+        model: any-name-is-ignored
+        messages: !force_format_include "{pong_messages}"
+    response:
+      status_code: 200
+      headers:
+        X-Request-ID: "{request_id}"
+        X-Switchyard-Provider: !anystr
+      strict:
+        - json:off
+      json:
+        object: chat.completion
+        model: !anystr
+        choices:
+          - index: 0
+            message:
+              role: assistant
+              content: !anystr
+            finish_reason: !anystr
+        usage:
+          total_tokens: !anyint
 
 ---
 test_name: A streamed chat completion answers with server-sent events
@@ -17,5 +43,16 @@ includes:
   - !include config/common.yaml
 
 stages:
-  - type: ref
-    id: chat_streamed
+  - name: POST /v1/chat/completions with stream true starts an event stream
+    request:
+      url: "{base_url}/v1/chat/completions"
+      method: POST
+      timeout: !int "{timeout}"
+      json:
+        stream: true
+        messages: !force_format_include "{pong_messages}"
+    response:
+      status_code: 200
+      headers:
+        content-type: text/event-stream
+        X-Switchyard-Provider: !anystr
