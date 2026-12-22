@@ -1,10 +1,11 @@
 name: Acceptance test coverage
 
 # Checks, without running them, that the acceptance tests expect every response
-# code in the API docs. Runs by hand or after a merge to main (the unit tests
-# already run the same check on pull requests). Running the acceptance tests
-# themselves comes with the staging deployment.
+# code in the API docs. Runs on pull requests, after a merge to main, and by
+# hand. Running the acceptance tests themselves comes with the staging
+# deployment.
 on:
+  pull_request:
   push:
     branches: [main]
   workflow_dispatch:
