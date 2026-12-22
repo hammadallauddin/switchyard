@@ -56,6 +56,41 @@ func NewKafkaConsumer(ctx context.Context, brokers []string, clientID, topic str
 	return client, nil
 }
 
+// KafkaGroup is a consumer group reading one topic.
+type KafkaGroup struct {
+	Name  string // the group; its committed offsets outlive the process
+	Topic string
+}
+
+// NewKafkaGroupConsumer connects a member of group. The group's members
+// share the topic's partitions; a new group starts at the topic's start.
+// Offsets are committed only by the caller (CommitRecords), and a rebalance
+// waits until the caller calls AllowRebalance after each poll, so records
+// in hand are never handed to another member. Close it with
+// CloseAllowingRebalance (Close can wait forever on the blocked
+// rebalance): the member leaves the group.
+func NewKafkaGroupConsumer(
+	ctx context.Context, brokers []string, clientID string, group KafkaGroup,
+) (*kgo.Client, error) {
+	client, err := kgo.NewClient(
+		kgo.SeedBrokers(brokers...),
+		kgo.ClientID(clientID),
+		kgo.ConsumerGroup(group.Name),
+		kgo.ConsumeTopics(group.Topic),
+		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
+		kgo.DisableAutoCommit(),
+		kgo.BlockRebalanceOnPoll(),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create kafka group consumer: %w", err)
+	}
+	if err := client.Ping(ctx); err != nil {
+		client.Close()
+		return nil, fmt.Errorf("ping kafka: %w", err)
+	}
+	return client, nil
+}
+
 // EnsureKafkaTopic creates topic unless it exists. Topics are created by the
 // service, not on first write, so their partitions and replicas are chosen.
 func EnsureKafkaTopic(ctx context.Context, client *kgo.Client, topic KafkaTopic) error {
