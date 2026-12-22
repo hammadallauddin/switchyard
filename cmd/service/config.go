@@ -31,6 +31,12 @@ const (
 	defaultReadHeaderTimeout = 5 * time.Second
 	// defaultMaxOutputTokens caps an answer when a route entry sets no limit.
 	defaultMaxOutputTokens = 2048
+	// defaultMaxConns sizes the database pool when the config does not.
+	defaultMaxConns = 10
+	// defaultTopicPartitions and defaultTopicReplicas shape the event topic
+	// when the config does not.
+	defaultTopicPartitions = 3
+	defaultTopicReplicas   = 1
 )
 
 var (
@@ -46,6 +52,8 @@ var (
 	errDuplicateName   = errors.New("is defined twice")
 	errUnknownProvider = errors.New("is not in providers")
 	errNegativeSetting = errors.New("must not be negative")
+	errRequired        = errors.New("is required when controlplane.enabled is true")
+	errPoolSize        = errors.New("database.min_conns must not exceed database.max_conns")
 )
 
 // config is configuration-<profile>.yaml: every setting of the service,
@@ -58,6 +66,41 @@ type config struct {
 	Providers []providerConfig `yaml:"providers"`
 	Routing   routingConfig    `yaml:"routing"`
 	Model     modelConfig      `yaml:"model"`
+	// The control plane (teams, API keys, the admin API) and the resources
+	// it needs; all unused while controlplane.enabled is false.
+	ControlPlane controlPlaneConfig `yaml:"controlplane"`
+	Database     databaseConfig     `yaml:"database"`
+	Kafka        kafkaConfig        `yaml:"kafka"`
+}
+
+// controlPlaneConfig turns the control plane on and tunes its outbox relay.
+type controlPlaneConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// AdminTokenVar names the env var holding the admin token (32+ characters).
+	AdminTokenVar string `yaml:"admin_token_env"`
+	// AdminMaxFailures is the bad admin tokens a client IP may send per
+	// minute before it is locked out; zero uses 5.
+	AdminMaxFailures int `yaml:"admin_max_failures"`
+	// OutboxInterval is the relay's pause when the outbox is empty; zero uses 1s.
+	OutboxInterval time.Duration `yaml:"outbox_interval"`
+	// OutboxBatchSize is the events relayed per transaction; zero uses 100.
+	OutboxBatchSize int `yaml:"outbox_batch_size"`
+}
+
+// databaseConfig is the PostgreSQL pool. The DSN, which holds the password,
+// comes from the env var dsn_env names.
+type databaseConfig struct {
+	DSNVar   string `yaml:"dsn_env"`
+	MaxConns int32  `yaml:"max_conns"` // zero uses defaultMaxConns
+	MinConns int32  `yaml:"min_conns"` // connections kept open when idle
+	Migrate  bool   `yaml:"migrate"`   // apply new migrations at startup
+}
+
+// kafkaConfig is where events are published.
+type kafkaConfig struct {
+	Brokers         []string `yaml:"brokers"`
+	TopicPartitions int32    `yaml:"topic_partitions"` // zero uses defaultTopicPartitions
+	TopicReplicas   int16    `yaml:"topic_replicas"`   // zero uses defaultTopicReplicas
 }
 
 // serviceConfig identifies the service in logs (and later metrics and traces).
@@ -151,6 +194,15 @@ func (c config) withDefaults() config {
 	if c.Server.ReadHeaderTimeout == 0 {
 		c.Server.ReadHeaderTimeout = defaultReadHeaderTimeout
 	}
+	if c.Database.MaxConns == 0 {
+		c.Database.MaxConns = defaultMaxConns
+	}
+	if c.Kafka.TopicPartitions == 0 {
+		c.Kafka.TopicPartitions = defaultTopicPartitions
+	}
+	if c.Kafka.TopicReplicas == 0 {
+		c.Kafka.TopicReplicas = defaultTopicReplicas
+	}
 	for i := range c.Model.Chain {
 		if c.Model.Chain[i].MaxOutputTokens == 0 {
 			c.Model.Chain[i].MaxOutputTokens = defaultMaxOutputTokens
@@ -172,7 +224,30 @@ func (c config) validate() error {
 	if c.Routing.Retries != nil && *c.Routing.Retries < 0 {
 		errs = append(errs, fmt.Errorf("routing.retries %w", errNegativeSetting))
 	}
+	if c.Database.MinConns > c.Database.MaxConns {
+		errs = append(errs, errPoolSize)
+	}
+	errs = append(errs, c.validateControlPlane()...)
 	return errors.Join(append(errs, c.validateProvidersAndModel()...)...)
+}
+
+// validateControlPlane checks the control plane has what it needs.
+func (c config) validateControlPlane() []error {
+	if !c.ControlPlane.Enabled {
+		return nil
+	}
+	var errs []error
+	required := map[string]bool{
+		"controlplane.admin_token_env": c.ControlPlane.AdminTokenVar != "",
+		"database.dsn_env":             c.Database.DSNVar != "",
+		"kafka.brokers":                len(c.Kafka.Brokers) > 0,
+	}
+	for _, name := range []string{"controlplane.admin_token_env", "database.dsn_env", "kafka.brokers"} {
+		if !required[name] {
+			errs = append(errs, fmt.Errorf("%s %w", name, errRequired))
+		}
+	}
+	return errs
 }
 
 // validateProvidersAndModel checks provider names are unique and every

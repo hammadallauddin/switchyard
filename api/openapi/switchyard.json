@@ -11,6 +11,466 @@
     },
     "basePath": "/",
     "paths": {
+        "/admin/v1/keys/{id}/revoke": {
+            "post": {
+                "security": [
+                    {
+                        "AdminToken": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "Revoke an API key",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "key ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/APIKey"
+                        }
+                    },
+                    "401": {
+                        "description": "missing or wrong admin token",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "no such key",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "key is already revoked",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "too many failed logins from this IP",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/admin/v1/teams": {
+            "get": {
+                "security": [
+                    {
+                        "AdminToken": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "List teams",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/TeamList"
+                        }
+                    },
+                    "401": {
+                        "description": "missing or wrong admin token",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "too many failed logins from this IP",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "AdminToken": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "Create a team",
+                "parameters": [
+                    {
+                        "description": "the team",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/CreateTeamRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/Team"
+                        }
+                    },
+                    "400": {
+                        "description": "invalid team",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "missing or wrong admin token",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "slug already taken",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "too many failed logins from this IP",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/admin/v1/teams/{id}": {
+            "get": {
+                "security": [
+                    {
+                        "AdminToken": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "Get a team",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "team ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/Team"
+                        }
+                    },
+                    "401": {
+                        "description": "missing or wrong admin token",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "no such team",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "too many failed logins from this IP",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            },
+            "patch": {
+                "security": [
+                    {
+                        "AdminToken": []
+                    }
+                ],
+                "description": "Fields left out stay as they are; rps and burst go together.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "Change a team's limits or budget",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "team ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "the changes",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/UpdateTeamRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/Team"
+                        }
+                    },
+                    "400": {
+                        "description": "invalid change",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "missing or wrong admin token",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "no such team",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "team is archived",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "too many failed logins from this IP",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/admin/v1/teams/{id}/archive": {
+            "post": {
+                "security": [
+                    {
+                        "AdminToken": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "Archive a team",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "team ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/Team"
+                        }
+                    },
+                    "401": {
+                        "description": "missing or wrong admin token",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "no such team",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "team is already archived",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "too many failed logins from this IP",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/admin/v1/teams/{id}/keys": {
+            "get": {
+                "security": [
+                    {
+                        "AdminToken": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "List a team's API keys",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "team ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/APIKeyList"
+                        }
+                    },
+                    "401": {
+                        "description": "missing or wrong admin token",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "no such team",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "too many failed logins from this IP",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "AdminToken": []
+                    }
+                ],
+                "description": "The answer holds the key itself; it is shown this once and never stored.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "Issue an API key",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "team ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "the key",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/IssueKeyRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/IssuedAPIKey"
+                        }
+                    },
+                    "400": {
+                        "description": "invalid key",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "missing or wrong admin token",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "no such team",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "team is archived",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "too many failed logins from this IP",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/docs": {
             "get": {
                 "produces": [
@@ -168,6 +628,53 @@
         }
     },
     "definitions": {
+        "APIKey": {
+            "type": "object",
+            "properties": {
+                "active": {
+                    "description": "Whether the key works now: not revoked and not expired.",
+                    "type": "boolean",
+                    "example": true
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string",
+                    "example": "0193f1c2-8c2f-7dd1-8b4f-2e3d4c5b6a70"
+                },
+                "name": {
+                    "type": "string",
+                    "example": "ci"
+                },
+                "prefix": {
+                    "description": "The key's first characters, to tell keys apart.",
+                    "type": "string",
+                    "example": "sk-sy-4fK2"
+                },
+                "revoked_at": {
+                    "type": "string"
+                },
+                "team_id": {
+                    "type": "string",
+                    "example": "0193f1c2-7b1e-7cc0-9a3e-1f2d3c4b5a69"
+                }
+            }
+        },
+        "APIKeyList": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/APIKey"
+                    }
+                }
+            }
+        },
         "Attempt": {
             "type": "object",
             "properties": {
@@ -351,6 +858,45 @@
                 }
             }
         },
+        "CreateTeamRequest": {
+            "type": "object",
+            "required": [
+                "name",
+                "slug"
+            ],
+            "properties": {
+                "budget_micros": {
+                    "description": "Monthly budget in micro-dollars (1 USD = 1000000).",
+                    "type": "integer",
+                    "minimum": 0,
+                    "example": 300000000
+                },
+                "burst": {
+                    "description": "Most requests in a burst; at least rps, at most 20000.",
+                    "type": "integer",
+                    "maximum": 20000,
+                    "minimum": 1,
+                    "example": 40
+                },
+                "name": {
+                    "description": "Display name, 1-100 characters.",
+                    "type": "string",
+                    "example": "Support Assist"
+                },
+                "rps": {
+                    "description": "Requests per second the team may send, 1-10000.",
+                    "type": "integer",
+                    "maximum": 10000,
+                    "minimum": 1,
+                    "example": 20
+                },
+                "slug": {
+                    "description": "Unique short name: 3-40 lowercase letters, digits and hyphens, starting with a letter.",
+                    "type": "string",
+                    "example": "support-assist"
+                }
+            }
+        },
         "Error": {
             "type": "object",
             "properties": {
@@ -362,7 +908,7 @@
                     }
                 },
                 "code": {
-                    "description": "invalid_request, request_too_large, upstream_unavailable, upstream_rejected, upstream_error or internal_error.",
+                    "description": "invalid_request, request_too_large, unauthorized, too_many_attempts, not_found, conflict,\nupstream_unavailable, upstream_rejected, upstream_error or internal_error.",
                     "type": "string"
                 },
                 "message": {
@@ -386,6 +932,136 @@
                 }
             }
         },
+        "IssueKeyRequest": {
+            "type": "object",
+            "required": [
+                "name"
+            ],
+            "properties": {
+                "expires_at": {
+                    "description": "When the key stops working (RFC 3339, in the future); left out, it never expires.",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "What the team calls the key, 1-100 characters.",
+                    "type": "string",
+                    "example": "ci"
+                }
+            }
+        },
+        "IssuedAPIKey": {
+            "type": "object",
+            "properties": {
+                "active": {
+                    "description": "Whether the key works now: not revoked and not expired.",
+                    "type": "boolean",
+                    "example": true
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string",
+                    "example": "0193f1c2-8c2f-7dd1-8b4f-2e3d4c5b6a70"
+                },
+                "key": {
+                    "description": "The key. Store it now: it is never shown again.",
+                    "type": "string",
+                    "example": "sk-sy-4fK2..."
+                },
+                "name": {
+                    "type": "string",
+                    "example": "ci"
+                },
+                "prefix": {
+                    "description": "The key's first characters, to tell keys apart.",
+                    "type": "string",
+                    "example": "sk-sy-4fK2"
+                },
+                "revoked_at": {
+                    "type": "string"
+                },
+                "team_id": {
+                    "type": "string",
+                    "example": "0193f1c2-7b1e-7cc0-9a3e-1f2d3c4b5a69"
+                }
+            }
+        },
+        "Team": {
+            "type": "object",
+            "properties": {
+                "archived_at": {
+                    "description": "set once archived",
+                    "type": "string"
+                },
+                "budget_micros": {
+                    "type": "integer",
+                    "example": 300000000
+                },
+                "burst": {
+                    "type": "integer",
+                    "example": 40
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string",
+                    "example": "0193f1c2-7b1e-7cc0-9a3e-1f2d3c4b5a69"
+                },
+                "name": {
+                    "type": "string",
+                    "example": "Support Assist"
+                },
+                "rps": {
+                    "type": "integer",
+                    "example": 20
+                },
+                "slug": {
+                    "type": "string",
+                    "example": "support-assist"
+                }
+            }
+        },
+        "TeamList": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/Team"
+                    }
+                }
+            }
+        },
+        "UpdateTeamRequest": {
+            "type": "object",
+            "properties": {
+                "budget_micros": {
+                    "description": "New monthly budget in micro-dollars.",
+                    "type": "integer",
+                    "minimum": 0,
+                    "example": 150000000
+                },
+                "burst": {
+                    "description": "New burst; give rps with it.",
+                    "type": "integer",
+                    "maximum": 20000,
+                    "minimum": 1,
+                    "example": 100
+                },
+                "rps": {
+                    "description": "New requests per second; give burst with it.",
+                    "type": "integer",
+                    "maximum": 10000,
+                    "minimum": 1,
+                    "example": 50
+                }
+            }
+        },
         "Usage": {
             "type": "object",
             "properties": {
@@ -399,6 +1075,14 @@
                     "type": "integer"
                 }
             }
+        }
+    },
+    "securityDefinitions": {
+        "AdminToken": {
+            "description": "\"Bearer \" followed by the admin token.",
+            "type": "apiKey",
+            "name": "Authorization",
+            "in": "header"
         }
     }
 }

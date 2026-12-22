@@ -13,3 +13,5 @@
 
 # Binaries built in place (go build on Windows)
 *.exe
+# Generated local stack secrets (make up)
+/deploy/secrets/

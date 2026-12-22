@@ -17,6 +17,10 @@ const (
 	codeUpstreamRejected    = "upstream_rejected"
 	codeUpstreamError       = "upstream_error"
 	codeInternal            = "internal_error"
+	codeUnauthorized        = "unauthorized"
+	codeTooManyAttempts     = "too_many_attempts"
+	codeNotFound            = "not_found"
+	codeConflict            = "conflict"
 
 	typeInvalidRequest = "invalid_request_error"
 	typeUpstream       = "upstream_error"
@@ -32,7 +36,8 @@ type errorBody struct {
 type wireError struct {
 	Message string `json:"message"`
 	Type    string `enums:"invalid_request_error,upstream_error,server_error" json:"type"`
-	// invalid_request, request_too_large, upstream_unavailable, upstream_rejected, upstream_error or internal_error.
+	// invalid_request, request_too_large, unauthorized, too_many_attempts, not_found, conflict,
+	// upstream_unavailable, upstream_rejected, upstream_error or internal_error.
 	Code string `json:"code"`
 	// Every provider tried, when they all failed.
 	Attempts []wireAttempt `json:"attempts,omitempty"`

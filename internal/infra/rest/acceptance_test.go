@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,6 +47,14 @@ func TestAcceptance_CoversEveryDocumentedResponse(t *testing.T) {
 		"GET /ready 503":                "only while the service shuts down",
 		"POST /v1/chat/completions 413": "needs a body over 4 MiB, too big to write in YAML",
 		"POST /v1/chat/completions 502": "needs every provider in the model chain to fail",
+	}
+	// Every admin route answers 429 once a client IP has sent five bad tokens
+	// in a minute; triggering it would lock the test runner out of the admin
+	// API, so TestAdminAuth_LocksOutAfterFiveFailures covers it.
+	for _, response := range documentedResponses(t) {
+		if strings.Contains(response, " /admin/") && strings.HasSuffix(response, " 429") {
+			notInAcceptance[response] = "locks the test runner's IP out of the admin API for a minute"
+		}
 	}
 	expected := expectedResponses(t, filepath.Join("..", "..", "..", "tests", "acceptance"))
 
@@ -92,6 +101,9 @@ func documentedResponses(t *testing.T) []string {
 	return responses
 }
 
+// pathParam is a Tavern variable used as a path segment.
+var pathParam = regexp.MustCompile(`/\{[a-z_]+\}`)
+
 // expectedResponses returns each "METHOD /path status" the acceptance tests in
 // dir expect. Each test file holds its own requests and responses.
 func expectedResponses(t *testing.T, dir string) map[string]bool {
@@ -104,7 +116,8 @@ func expectedResponses(t *testing.T, dir string) map[string]bool {
 	for _, file := range files {
 		for _, doc := range readTavern(t, file) {
 			for _, stage := range doc.Stages {
-				path := strings.TrimPrefix(stage.Request.URL, "{base_url}")
+				// A saved value such as {team_id} stands for the spec's {id}.
+				path := pathParam.ReplaceAllString(strings.TrimPrefix(stage.Request.URL, "{base_url}"), "/{id}")
 				status := strconv.Itoa(stage.Response.StatusCode)
 				expected[strings.ToUpper(stage.Request.Method)+" "+path+" "+status] = true
 			}

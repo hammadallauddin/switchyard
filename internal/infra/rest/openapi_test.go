@@ -30,7 +30,7 @@ func TestOpenAPI_RoutesMatchSpec(t *testing.T) {
 			documented = append(documented, strings.ToUpper(method)+" "+path)
 		}
 	}
-	table := routes(Controllers{})
+	table := routes(Controllers{Admin: &AdminController{auth: &AdminAuth{}}})
 	served := make([]string, 0, len(table))
 	for _, r := range table {
 		served = append(served, r.Method+" "+r.Path)

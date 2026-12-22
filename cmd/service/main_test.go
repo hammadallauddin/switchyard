@@ -3,7 +3,8 @@
 // Package main_test is the service's end-to-end spec. It runs the real Run,
 // wired the way production wires it, against fakes of the outside systems:
 // config loading, the gateway over real provider adapters talking to a fake
-// LLM provider, health checks and a clean stop.
+// LLM provider, the control plane over a real PostgreSQL and Kafka (in
+// containers), health checks and a clean stop.
 //
 // TestMain mirrors main.go step by step: it starts the resources the
 // service needs, builds the config that points at them, starts the service
@@ -15,8 +16,9 @@
 // harness, its helpers, and the startup scenarios (config, logs, a clean
 // stop). Every other file covers one domain or use case end to end, named
 // after it: chat_test.go (the chat domain), policy_test.go (the model
-// chain). Once domains publish events and write to the database, each
-// scenario also asserts those.
+// chain), tenancy_test.go (teams and keys). A scenario asserts everything
+// its use case changes: the API answer, the database rows and the events
+// published to Kafka.
 package main_test
 
 import (
@@ -39,9 +41,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	main "github.com/hammadallauddin/switchyard/cmd/service"
 	"github.com/hammadallauddin/switchyard/internal/mock/llm"
+	"github.com/hammadallauddin/switchyard/internal/testutil"
 )
 
 const (
@@ -54,13 +58,28 @@ const (
 	// testProfileLLMAddr must match the providers' base_url in
 	// configuration-test.yaml.
 	testProfileLLMAddr = "127.0.0.1:18090"
+	// testProfileKafkaPort must match kafka.brokers in configuration-test.yaml.
+	testProfileKafkaPort = 19092
+	// postgresImage must match deploy/compose.yaml.
+	postgresImage = "postgres:18-alpine"
+	// testAdminToken is the admin token the service under test gets.
+	testAdminToken = "e2e-admin-token-0123456789abcdefghij" //nolint:gosec // a made-up token for the test service
+	// containerTimeout bounds starting and stopping the containers.
+	containerTimeout = 3 * time.Minute
 )
 
 var errRunStopped = errors.New("the service stopped before it was healthy")
 
-// serviceURL is the base URL of the service TestMain starts. Scenarios that
-// need no special config call it.
-var serviceURL string //nolint:gochecknoglobals // set once by TestMain, then only read
+// Set once by TestMain, then only read.
+var (
+	// serviceURL is the base URL of the service TestMain starts. Scenarios
+	// that need no special config call it.
+	serviceURL string //nolint:gochecknoglobals // see above
+	// databaseURL and kafkaBroker reach the containers, so scenarios can
+	// check what the service wrote and published.
+	databaseURL string //nolint:gochecknoglobals // see above
+	kafkaBroker string //nolint:gochecknoglobals // see above
+)
 
 func TestMain(m *testing.M) {
 	os.Exit(runE2E(m))
@@ -69,23 +88,30 @@ func TestMain(m *testing.M) {
 // runE2E does what main.Run does in production, for the e2e tests, and
 // returns the exit code.
 func runE2E(m *testing.M) int {
-	// 1. Resources: the fake LLM provider the gateway calls. Database, queue
-	// and bucket containers start here as later phases add them.
+	// 1. Resources: the fake LLM provider the gateway calls, and PostgreSQL
+	// and Kafka for the control plane.
 	llm, err := startFakeLLM(testProfileLLMAddr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "e2e: start the fake LLM provider:", err)
 		return 1
 	}
 	defer llm.Close()
+	stopContainers, err := startContainers()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "e2e:", err)
+		return 1
+	}
+	defer stopContainers()
 
-	// 2. Config: the shipped test profile, which points at those resources.
+	// 2. Config: the shipped test profile, which points at those resources;
+	// secrets (the DSN, the admin token, fake provider keys) come from testEnv.
 	args := []string{"-config", shipped("test")}
 
 	// 3. Start the service and wait until it is healthy.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- main.Run(ctx, io.Discard, args, fakeKeys) }()
+	go func() { done <- main.Run(ctx, io.Discard, args, testEnv) }()
 	serviceURL = "http://127.0.0.1:" + testProfilePort
 	if err := waitHealthy(serviceURL, done); err != nil {
 		fmt.Fprintln(os.Stderr, "e2e: start the service:", err)
@@ -110,22 +136,67 @@ func runE2E(m *testing.M) int {
 	return code
 }
 
+// startContainers starts PostgreSQL and Kafka and returns a function that
+// removes them.
+func startContainers() (func(), error) {
+	ctx, cancel := context.WithTimeout(context.Background(), containerTimeout)
+	defer cancel()
+	db, err := tcpostgres.Run(ctx, postgresImage, tcpostgres.WithDatabase("switchyard"), tcpostgres.BasicWaitStrategies())
+	if err != nil {
+		return nil, fmt.Errorf("start postgres: %w", err)
+	}
+	stop := func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), containerTimeout)
+		defer stopCancel()
+		_ = db.Terminate(stopCtx)
+	}
+	if databaseURL, err = db.ConnectionString(ctx, "sslmode=disable"); err != nil {
+		stop()
+		return nil, fmt.Errorf("postgres dsn: %w", err)
+	}
+	kafka, err := testutil.StartKafka(ctx, testProfileKafkaPort)
+	if err != nil {
+		stop()
+		return nil, err
+	}
+	kafkaBroker = kafka.Broker
+	return func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), containerTimeout)
+		defer stopCancel()
+		_ = kafka.Stop(stopCtx)
+		stop()
+	}, nil
+}
+
+// testEnv is the environment the service under test reads secrets from.
+func testEnv(name string) string {
+	switch name {
+	case "DATABASE_URL":
+		return databaseURL
+	case "SWITCHYARD_ADMIN_TOKEN":
+		return testAdminToken
+	default:
+		return fakeKeys(name)
+	}
+}
+
 // waitHealthy polls baseURL/health until it answers 200, Run returns
 // (on done), or waitFor passes.
 func waitHealthy(baseURL string, done <-chan error) error {
-	deadline := time.Now().Add(waitFor)
-	for time.Now().Before(deadline) {
+	deadline := time.NewTimer(waitFor)
+	defer deadline.Stop()
+	ticker := time.NewTicker(tick)
+	defer ticker.Stop()
+	for !healthy(baseURL) {
 		select {
 		case err := <-done:
 			return fmt.Errorf("%w: %w", errRunStopped, err)
-		default:
+		case <-deadline.C:
+			return fmt.Errorf("no healthy answer from %s within %s", baseURL, waitFor)
+		case <-ticker.C:
 		}
-		if healthy(baseURL) {
-			return nil
-		}
-		time.Sleep(tick)
 	}
-	return fmt.Errorf("no healthy answer from %s within %s", baseURL, waitFor)
+	return nil
 }
 
 // healthy reports whether baseURL/health answers 200.
@@ -186,6 +257,14 @@ func freePort(t *testing.T) string {
 	require.NoError(t, err)
 	require.NoError(t, listener.Close())
 	return port
+}
+
+// controlPlaneBlock is the config that turns the control plane on, with the
+// e2e database (DATABASE_URL in testEnv) and the given Kafka broker.
+func controlPlaneBlock(broker string) string {
+	return "controlplane:\n  enabled: true\n  admin_token_env: SWITCHYARD_ADMIN_TOKEN\n" +
+		"database:\n  dsn_env: DATABASE_URL\n  migrate: true\n" +
+		"kafka:\n  brokers: [" + broker + "]\n"
 }
 
 // fakeKeys supplies a made-up value for every API key variable.
@@ -293,9 +372,13 @@ func TestE2E_ShippedConfigsAreValid(t *testing.T) {
 			content, err := os.ReadFile(shipped(profile))
 			require.NoError(t, err)
 			port := freePort(t)
+			// Only the addresses change: the port, and the broker of the e2e
+			// Kafka (the database comes from DATABASE_URL in testEnv).
 			portLine := regexp.MustCompile(`(?m)^(\s*port:).*$`)
-			config := portLine.ReplaceAllString(string(content), "${1} "+port) // only the port changes
-			startService(t, port, writeConfig(t, config), fakeKeys, io.Discard)
+			config := portLine.ReplaceAllString(string(content), "${1} "+port)
+			brokersLine := regexp.MustCompile(`(?m)^(\s*brokers:).*$`)
+			config = brokersLine.ReplaceAllString(config, "${1} ["+kafkaBroker+"]")
+			startService(t, port, writeConfig(t, config), testEnv, io.Discard)
 		})
 	}
 }
@@ -363,7 +446,27 @@ func TestE2E_RejectsBadConfig(t *testing.T) {
 		"unknown provider type": {
 			args: configFile(strings.Replace(valid, "type: gemini", "type: palm", 1)), wantErr: "unknown provider type",
 		},
-		"missing key":     {args: configFile(valid), getenv: noEnv, wantErr: "GEMINI_PRIMARY_KEY"},
+		"missing key": {args: configFile(valid), getenv: noEnv, wantErr: "GEMINI_PRIMARY_KEY"},
+		"control plane without its settings": {
+			args:    configFile(valid + "controlplane:\n  enabled: true\n"),
+			wantErr: "controlplane.admin_token_env is required",
+		},
+		"pool sizes": {
+			args:    configFile(valid + "database:\n  max_conns: 1\n  min_conns: 2\n"),
+			wantErr: "database.min_conns must not exceed database.max_conns",
+		},
+		"no database url": {
+			args: configFile(valid + controlPlaneBlock(kafkaBroker)), getenv: fakeKeys, wantErr: "DATABASE_URL",
+		},
+		"weak admin token": {
+			args: configFile(valid + controlPlaneBlock(kafkaBroker)), wantErr: "admin token must be at least 32",
+			getenv: func(name string) string {
+				if name == "SWITCHYARD_ADMIN_TOKEN" {
+					return "short"
+				}
+				return testEnv(name)
+			},
+		},
 		"unknown flag":    {args: []string{"-port", "80"}, wantErr: "parse flags"},
 		"stray argument":  {args: append(configFile(valid), "extra"), wantErr: "unexpected arguments"},
 		"profile default": {args: nil, wantErr: "resources/config/configuration-local.yaml"},
@@ -375,7 +478,11 @@ func TestE2E_RejectsBadConfig(t *testing.T) {
 			if getenv == nil {
 				getenv = fakeKeys
 			}
-			err := main.Run(t.Context(), io.Discard, tc.args, getenv)
+			// A config that is valid by mistake would serve until stopped:
+			// the timeout turns that into a failure, not a hang.
+			ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+			defer cancel()
+			err := main.Run(ctx, io.Discard, tc.args, getenv)
 			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
@@ -393,7 +500,7 @@ func TestE2E_ShutdownTurnsReadinessOffBeforeStopping(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- main.Run(ctx, io.Discard, args, fakeKeys) }()
+	go func() { done <- main.Run(ctx, io.Discard, args, testEnv) }()
 	baseURL := "http://127.0.0.1:" + port
 	require.NoError(t, waitHealthy(baseURL, done))
 	require.Equal(t, http.StatusOK, do(t, http.MethodGet, baseURL+"/ready", "").code)

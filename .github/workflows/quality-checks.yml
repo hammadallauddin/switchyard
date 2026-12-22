@@ -69,6 +69,8 @@ jobs:
           args: --build-tags=e2e,integration
       - name: Check the API docs match the swag comments
         run: make docs && git diff --exit-code -- api/openapi
+      - name: Check the generated SQL code matches the queries
+        run: make generate && git diff --exit-code -- internal/infra/postgres/queries
 
   unit-tests:
     needs: detect-changes
