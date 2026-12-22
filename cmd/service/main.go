@@ -40,7 +40,6 @@ import (
 	"github.com/hammadallauddin/switchyard/internal/app/retention"
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
 	"github.com/hammadallauddin/switchyard/internal/app/spending"
-	"github.com/hammadallauddin/switchyard/internal/domain/budget"
 	"github.com/hammadallauddin/switchyard/internal/domain/policy"
 	"github.com/hammadallauddin/switchyard/internal/infra/changefeed"
 	"github.com/hammadallauddin/switchyard/internal/infra/outboxrelay"
@@ -353,25 +352,19 @@ func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(st
 	}, logger)
 	svc.tenancyFeed = res.tenancyFeed
 	svc.limiter = valkey.NewLimiter(res.valkey, time.Now)
-	tracker := spending.NewTracker(valkey.NewSpendCounter(res.valkey), noLedgerYet{}, spending.Options{
+	svc.ledger = postgres.NewLedger(res.pool, time.Now)
+	// A month's counter missing from Valkey (expired, or lost with Valkey's
+	// data) starts from what the ledger has recorded.
+	tracker := spending.NewTracker(valkey.NewSpendCounter(res.valkey), svc.ledger, spending.Options{
 		Replicas: cfg.ControlPlane.GatewayReplicas, Now: time.Now,
 	}, logger)
 	svc.usage = usagefeed.New(res.kafka, logger)
-	svc.ledger = postgres.NewLedger(res.pool, time.Now)
 	svc.usageConsumer = usagefeed.NewConsumer(res.ledgerFeed, svc.ledger, usagefeed.ConsumerOptions{}, logger)
 	svc.retention = retention.New(svc.ledger, retention.Options{
 		Keep: cfg.Ledger.Retention.Keep, Every: cfg.Ledger.Retention.Every, BatchSize: cfg.Ledger.Retention.BatchSize,
 	}, logger)
 	svc.completions = completion.New(svc.router, svc.route, tracker, svc.usage, time.Now, newID)
 	return svc, nil
-}
-
-// noLedgerYet is the month-to-date spend source until the ledger (Phase 6)
-// totals usage events: a month's counter starts at zero.
-type noLedgerYet struct{}
-
-func (noLedgerYet) MonthToDate(context.Context, string, time.Time) (budget.Micros, error) {
-	return 0, nil
 }
 
 // ready is the readiness check: the resources answer and, with the control
