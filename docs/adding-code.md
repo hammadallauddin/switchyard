@@ -101,16 +101,24 @@ same for the e2e tests. Add a resource in both:
 
 The control plane is the worked example: `openControlPlane` opens the pool
 (migrating it when `database.migrate` is set, under an advisory lock so
-replicas can start together), the Kafka producer and topics, and Valkey;
-`newServices` builds the admin service, auth, the key syncer, the rate
-limiter, the budget tracker and the usage publisher; the relay, change feed
-and syncer run beside the server (`startBackground`) and stop after
-requests drain, after the usage events are flushed.
+replicas can start together), Kafka (`openKafka`: the producer, the topics,
+the change feed and the ledger's group consumer) and Valkey; `newServices`
+builds the admin service, auth, the key syncer, the rate limiter, the
+budget tracker, the usage publisher, the ledger, its consumer and its
+retention job; the background work (relay, change feed, syncer, usage
+consumer, retention) runs beside the server (`startBackground`) and stops
+after requests drain, after the usage events are flushed.
 
 A resource that can fail per request picks a side: the rate limiter fails
 open (a Valkey outage must not stop traffic), the budget tracker degrades
 to a per-replica share, and the usage publisher drops (and counts) events
-rather than hold a request.
+rather than hold a request. The ledger's consumer retries a record while
+the store fails, so a database outage delays the ledger but loses nothing.
+
+A background job that must run on one replica at a time (retention) takes
+a PostgreSQL advisory lock with `pg_try_advisory_lock` on one connection,
+skips the round when another replica holds it, and releases it on a fresh
+context.
 
 ## A config setting
 
@@ -161,9 +169,21 @@ PostgreSQL with goose (migrations) and sqlc (query code):
    e2e scenario.
 
 Per-request events (usage) skip the outbox: there is no transaction to
-join, and the consumer dedupes by `request_id`. They go straight to Kafka
-from a publisher in `internal/infra/<name>feed`, never blocking the
-request, with their schema in `resources/schemas/` checked by a unit test.
+join. Each carries its own `event_id` (a UUIDv7), which the consumer
+dedupes by; never dedupe by a value the client sends, such as
+`request_id`. They go straight to Kafka from a publisher in
+`internal/infra/<name>feed`, never blocking the request, with their schema
+in `resources/schemas/` checked by a unit test.
+
+## A Kafka consumer
+
+- **Every replica must see every record** (a change signal): a plain
+  consumer from the topic's end (`platform.NewKafkaConsumer`).
+- **Each record is handled once by the fleet** (the ledger): a consumer
+  group (`platform.NewKafkaGroupConsumer`), starting a new group at the
+  topic's start, committing offsets only after handling. Delivery is at
+  least once, so handling must be idempotent; a record that can never be
+  handled is logged and skipped, so it never blocks its partition.
 
 ## Naming
 
