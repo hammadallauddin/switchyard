@@ -17,10 +17,11 @@
 | Built | Not built yet |
 |---|---|
 | `internal/platform`: config loading, secrets that never print, structured logging with redaction, health checks, graceful HTTP shutdown | Ledger, console |
-| Provider layer: a provider-neutral chat model, a provider factory, and Gemini, OpenAI-compatible and Anthropic adapters, each answering whole or streamed | Enforcing team keys, rate limits and budgets on the gateway |
+| Provider layer: a provider-neutral chat model, a provider factory, and Gemini, OpenAI-compatible and Anthropic adapters, each answering whole or streamed | The ledger (month-to-date spend from usage events; budgets start each month at zero until then) |
 | The gateway: OpenAI-compatible `/v1/chat/completions` (whole or streamed) over one model chain, with retries, backoff, fallback and circuit breakers; Swagger docs generated from code | Observability stack, load and chaos tests |
 | The control plane: an admin API (`/admin/v1`, bearer token, lockout and audit) for teams, their limits and budgets, and API keys (stored as hashes), in PostgreSQL; domain events relayed to Kafka through an outbox | |
-| A local Docker Compose stack (service, PostgreSQL, Kafka) | |
+| Gateway policy: team API keys (an in-memory snapshot reloaded on change events), per-team rate limits and monthly budgets shared through Valkey, with a degraded mode when Valkey is down, and a usage event per call on Kafka | |
+| A local Docker Compose stack: two service replicas behind an nginx edge, PostgreSQL, Kafka, Valkey | |
 | The service binary (`cmd/service`): one config file per profile, a mock LLM provider with fault injection, e2e and YAML acceptance tests, a 17 MB image | |
 | CI: lint, unit and e2e tests, SonarQube quality gate (≥ 80% coverage), image, secret, dependency and code security scans | |
 
@@ -63,7 +64,9 @@ Planned; each feature will be proven by an automated scenario test:
 | HTTP | standard library `net/http` (`ServeMux` method patterns) |
 | Logging | `log/slog`, JSON, with secret redaction |
 | Config | YAML (`go.yaml.in/yaml/v3`), unknown keys rejected |
-| Tests | `testing` + testify; `httptest` fakes for providers; Testcontainers for databases (later phases) |
+| Data | PostgreSQL (pgx, sqlc, goose), Kafka (franz-go; `apache/kafka-native` locally), Valkey (go-redis) |
+| Edge | nginx |
+| Tests | `testing` + testify; `httptest` fakes for providers; Testcontainers for PostgreSQL, Kafka and Valkey |
 | Containers | one multi-stage Dockerfile; distroless, non-root run image |
 | Quality | golangci-lint v2 (`default: all`), SonarQube Cloud, Trivy, gitleaks, govulncheck, CodeQL, Dependabot |
 
@@ -114,18 +117,36 @@ git clone git@github.com:hammadallauddin/switchyard.git
 cd switchyard
 make all
 
-# Run the local stack (service, PostgreSQL, Kafka) in Docker Compose.
+# Run the local stack in Docker Compose: two service replicas behind an
+# nginx edge on :8080, PostgreSQL, Kafka and Valkey.
 # .env (git-ignored) holds GEMINI_API_KEY=<your key>; Gemini's free tier is enough.
-# The database password and admin token are generated into deploy/secrets/.
+# The database and Valkey passwords and the admin token are generated into deploy/secrets/.
 make up        # make down stops it
 ```
 
-Then call it like the OpenAI API (the `model` field is optional and ignored):
+Create a team and a key with the admin API, then call the gateway like the OpenAI API (the `model` field is optional and ignored):
 
 ```sh
-curl localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
+ADMIN="Authorization: Bearer $(cat deploy/secrets/admin_token)"
+TEAM=$(curl -s localhost:8080/admin/v1/teams -H "$ADMIN" \
+  -d '{"slug":"demo","name":"Demo","rps":5,"burst":10,"budget_micros":5000000}' | sed 's/.*"id":"\([^"]*\)".*/\1/')
+KEY=$(curl -s localhost:8080/admin/v1/teams/$TEAM/keys -H "$ADMIN" -d '{"name":"laptop"}' \
+  | sed 's/.*"key":"\([^"]*\)".*/\1/')
+curl localhost:8080/v1/chat/completions -H "Authorization: Bearer $KEY" \
   -d '{"messages":[{"role":"user","content":"Hello!"}]}'
 ```
+
+A new key works within about a second, once each replica has reloaded its key snapshot.
+
+### What a call goes through
+
+1. **Key**: the bearer key is hashed and looked up in the replica's in-memory snapshot (401 if unknown, revoked or expired; 503 before the first load).
+2. **Rate limit**: the team's token bucket in Valkey, shared by every replica (429 with `Retry-After`). If Valkey is down, calls are let through.
+3. **Budget**: the most the call can cost (the costliest chain entry at its output limit) is reserved against the team's month in Valkey (429 `budget_exceeded`). If Valkey is down, each replica may spend its share of what was left (503 `budget_unavailable` when nothing is known).
+4. **Route**: the model chain, with retries, fallback and circuit breakers.
+5. **Settle**: the reservation becomes the real cost of the entry that answered (a stream when it ends; a broken stream is charged for what was delivered), and a usage event goes to Kafka topic `switchyard.usage.v1` (schema in `resources/schemas/usage-event.v1.json`).
+
+Prices are per chain entry in the config (`input_usd_per_1m`, `output_usd_per_1m`; zero for a free tier).
 
 The API docs are at <http://localhost:8080/docs> (Swagger UI). They are generated from the comments on the handlers: `make docs` writes `api/openapi/switchyard.yaml` and `.json`.
 
@@ -141,7 +162,7 @@ Secrets (provider API keys, later database passwords) never go in config files, 
 
 | Where | Source |
 |---|---|
-| Local (Docker Compose) | `GEMINI_API_KEY` from a git-ignored `.env`; the database URL and admin token as Compose secrets generated by `make up` in git-ignored `deploy/secrets/`, read through `<NAME>_FILE` (`.env` is also kept out of the image's build context) |
+| Local (Docker Compose) | `GEMINI_API_KEY` from a git-ignored `.env`; the database URL, admin token and Valkey password (with its ACL file, which holds only a hash) as Compose secrets generated by `make up` in git-ignored `deploy/secrets/`, read through `<NAME>_FILE` (`.env` is also kept out of the image's build context) |
 | CI | GitHub Actions secrets |
 | deployed environments (later) | the platform's secret store, injected as env vars |
 
@@ -167,17 +188,32 @@ Secrets (provider API keys, later database passwords) never go in config files, 
 cmd/service/                     the one Switchyard binary (main.go wiring, main_test.go end-to-end spec)
 api/openapi/                     the generated API docs (make docs), embedded in the binary
 internal/domain/chat/            provider-neutral chat request, response, stream chunk and token usage
-internal/domain/policy/          the model chain (route) and its rules
+internal/domain/policy/          the model chain (route), its prices and rules
+internal/domain/budget/          money (micro-dollars), prices, cost and estimates
+internal/domain/tenancy/         teams, API keys, limits and their events
+internal/domain/usage/           the usage event of one gateway call
 internal/app/routing/            the router: retries, backoff, fallback, circuit breakers
 internal/app/provider/           the Provider port, its error classification and the provider factory
+internal/app/access/             the gateway's key snapshot and the syncer that reloads it
+internal/app/admin/              the control plane's use cases: teams, limits, budgets, keys
+internal/app/completion/         a chat call within the team's budget, settled and recorded
+internal/app/spending/           budget reservations, with the degraded mode
 internal/infra/rest/             the HTTP edge: the route table in rest.go, one controller per area
 internal/infra/sse/              server-sent events: reader for provider streams, writer for clients
+internal/infra/postgres/         the repository (sqlc), the outbox and its events
+internal/infra/outboxrelay/      relays outbox rows to Kafka
+internal/infra/changefeed/       turns tenancy events on Kafka into key reloads
+internal/infra/valkey/           rate-limit and spend counters (Lua scripts)
+internal/infra/usagefeed/        publishes usage events to Kafka
 internal/integrations/anthropic/ Anthropic Messages adapter
 internal/integrations/gemini/    Google Gemini adapter
 internal/integrations/openaicompat/  OpenAI and OpenAI-compatible adapter
 internal/mock/llm/               the stand-in provider: fake APIs, request counts, fault injection (mock servers live under internal/mock/)
 internal/platform/               shared plumbing: config, secrets, logging, health, graceful shutdown
 resources/config/                one config file per profile: configuration-<profile>.yaml
+resources/database/              migrations and sqlc queries
+resources/schemas/               JSON Schemas of the Kafka events
+deploy/                          Docker Compose, the nginx edge config
 tests/acceptance/                YAML acceptance tests and their per-environment configs
 docs/adding-code.md              recipes: adding an endpoint, a domain concept, a provider, a table
 Dockerfile                       the Switchyard image (build, tests, run stages; about 17 MB)

@@ -100,10 +100,17 @@ same for the e2e tests. Add a resource in both:
    same image, so `make up` runs it locally.
 
 The control plane is the worked example: `openControlPlane` opens the pool
-(migrating it when `database.migrate` is set), the Kafka producer and the
-topic; `newServices` builds the admin service, auth and outbox relay; the
-relay runs beside the server (`startBackground`) and stops after requests
-drain, so their events are still relayed.
+(migrating it when `database.migrate` is set, under an advisory lock so
+replicas can start together), the Kafka producer and topics, and Valkey;
+`newServices` builds the admin service, auth, the key syncer, the rate
+limiter, the budget tracker and the usage publisher; the relay, change feed
+and syncer run beside the server (`startBackground`) and stop after
+requests drain, after the usage events are flushed.
+
+A resource that can fail per request picks a side: the rate limiter fails
+open (a Valkey outage must not stop traffic), the budget tracker degrades
+to a per-replica share, and the usage publisher drops (and counts) events
+rather than hold a request.
 
 ## A config setting
 
@@ -152,6 +159,11 @@ PostgreSQL with goose (migrations) and sqlc (query code):
    one against the other.
 3. The outbox relay publishes it to Kafka, keyed by team; assert it in the
    e2e scenario.
+
+Per-request events (usage) skip the outbox: there is no transaction to
+join, and the consumer dedupes by `request_id`. They go straight to Kafka
+from a publisher in `internal/infra/<name>feed`, never blocking the
+request, with their schema in `resources/schemas/` checked by a unit test.
 
 ## Naming
 
