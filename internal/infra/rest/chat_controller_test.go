@@ -115,7 +115,7 @@ func events(t *testing.T, body string) []string {
 	return data
 }
 
-func TestHandler_ChatSuccess(t *testing.T) {
+func TestChatController_ChatSuccess(t *testing.T) {
 	t.Parallel()
 	router := &fakeRouter{chat: answers}
 	recorder := serve(t, newHandler(&bytes.Buffer{}, router), http.MethodPost, "/v1/chat/completions",
@@ -141,7 +141,7 @@ func TestHandler_ChatSuccess(t *testing.T) {
 	assert.Len(t, sent.Messages, 2)
 }
 
-func TestHandler_RejectsBadRequests(t *testing.T) {
+func TestChatController_RejectsBadRequests(t *testing.T) {
 	t.Parallel()
 	const msgs = `"messages":[{"role":"user","content":"hi"}]`
 	tests := map[string]struct{ body, field string }{
@@ -170,7 +170,7 @@ func TestHandler_RejectsBadRequests(t *testing.T) {
 	}
 }
 
-func TestHandler_AcceptsNullToolsAndOneChoice(t *testing.T) {
+func TestChatController_AcceptsNullToolsAndOneChoice(t *testing.T) {
 	t.Parallel()
 	recorder := serve(t, newHandler(&bytes.Buffer{}, &fakeRouter{chat: answers}), http.MethodPost,
 		"/v1/chat/completions",
@@ -178,7 +178,7 @@ func TestHandler_AcceptsNullToolsAndOneChoice(t *testing.T) {
 	assert.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 }
 
-func TestHandler_BodyTooLarge(t *testing.T) {
+func TestChatController_BodyTooLarge(t *testing.T) {
 	t.Parallel()
 	huge := `{"messages":[{"role":"user","content":"` + strings.Repeat("a", 5<<20) + `"}]}`
 	recorder := serve(t, newHandler(&bytes.Buffer{}, &fakeRouter{}), http.MethodPost, "/v1/chat/completions", huge)
@@ -186,7 +186,7 @@ func TestHandler_BodyTooLarge(t *testing.T) {
 	assert.Equal(t, "request_too_large", errorCode(t, recorder))
 }
 
-func TestHandler_AllFail502ListsAttempts(t *testing.T) {
+func TestChatController_AllFail502ListsAttempts(t *testing.T) {
 	t.Parallel()
 	var logs bytes.Buffer
 	router := &fakeRouter{chat: func(context.Context) (routing.Result, error) {
@@ -208,7 +208,7 @@ func TestHandler_AllFail502ListsAttempts(t *testing.T) {
 	assert.Contains(t, logs.String(), "route failed")
 }
 
-func TestHandler_ProviderRejection502(t *testing.T) {
+func TestChatController_ProviderRejection502(t *testing.T) {
 	t.Parallel()
 	router := &fakeRouter{chat: func(context.Context) (routing.Result, error) {
 		return routing.Result{}, &provider.Error{Provider: "gemini-primary", Status: 400, Err: errors.New("bad prompt")}
@@ -218,7 +218,7 @@ func TestHandler_ProviderRejection502(t *testing.T) {
 	assert.Equal(t, "upstream_rejected", errorCode(t, recorder))
 }
 
-func TestHandler_UnexpectedError500(t *testing.T) {
+func TestChatController_UnexpectedError500(t *testing.T) {
 	t.Parallel()
 	router := &fakeRouter{chat: func(context.Context) (routing.Result, error) {
 		return routing.Result{}, errors.New("bug")
@@ -229,7 +229,7 @@ func TestHandler_UnexpectedError500(t *testing.T) {
 	assert.Equal(t, "server_error", decodeBody(t, recorder)["error"].(map[string]any)["type"])
 }
 
-func TestHandler_ClientGoneGetsNoAnswer(t *testing.T) {
+func TestChatController_ClientGoneGetsNoAnswer(t *testing.T) {
 	t.Parallel()
 	var logs bytes.Buffer
 	router := &fakeRouter{chat: func(context.Context) (routing.Result, error) {
@@ -244,7 +244,7 @@ func TestHandler_ClientGoneGetsNoAnswer(t *testing.T) {
 	assert.NotContains(t, logs.String(), "route failed")
 }
 
-func TestStream_ForwardsChunksInOrder(t *testing.T) {
+func TestChatController_StreamForwardsChunksInOrder(t *testing.T) {
 	t.Parallel()
 	router := &fakeRouter{stream: chunks(
 		chat.Chunk{Delta: "hel"}, chat.Chunk{Delta: "lo"},
@@ -274,7 +274,7 @@ func TestStream_ForwardsChunksInOrder(t *testing.T) {
 	assert.Equal(t, map[string]any{"prompt_tokens": 3.0, "completion_tokens": 2.0, "total_tokens": 5.0}, last["usage"])
 }
 
-func TestHandler_StreamEmptyCompletion(t *testing.T) {
+func TestChatController_StreamEmptyCompletion(t *testing.T) {
 	t.Parallel()
 	router := &fakeRouter{stream: chunks(chat.Chunk{FinishReason: chat.FinishContentFilter})}
 	recorder := serve(t, newHandler(&bytes.Buffer{}, router), http.MethodPost, "/v1/chat/completions", helloSt)
@@ -285,7 +285,7 @@ func TestHandler_StreamEmptyCompletion(t *testing.T) {
 	assert.Equal(t, "[DONE]", data[1])
 }
 
-func TestStream_MidStreamErrorEvent(t *testing.T) {
+func TestChatController_StreamErrorMidwayIsAnErrorEvent(t *testing.T) {
 	t.Parallel()
 	var logs bytes.Buffer
 	router := &fakeRouter{stream: chunks(chat.Chunk{Delta: "half"}, chat.Chunk{Err: errors.New("cut")})}
@@ -297,7 +297,7 @@ func TestStream_MidStreamErrorEvent(t *testing.T) {
 	assert.Contains(t, logs.String(), "stream failed after it started")
 }
 
-func TestStream_AllFailBeforeStart502(t *testing.T) {
+func TestChatController_StreamAllFailBeforeStart502(t *testing.T) {
 	t.Parallel()
 	router := &fakeRouter{stream: func(context.Context) (routing.Stream, error) {
 		attempts := []routing.Attempt{{Provider: "p", Err: errors.New("down")}}
@@ -309,7 +309,7 @@ func TestStream_AllFailBeforeStart502(t *testing.T) {
 	assert.Equal(t, "upstream_unavailable", errorCode(t, recorder))
 }
 
-func TestStream_ClientDisconnectCancelsUpstream(t *testing.T) {
+func TestChatController_StreamClientDisconnectCancelsUpstream(t *testing.T) {
 	t.Parallel()
 	upstreamDone := make(chan struct{})
 	router := &fakeRouter{stream: func(ctx context.Context) (routing.Stream, error) {

@@ -1,8 +1,22 @@
 //go:build e2e
 
-// Package main_test runs the service's Run end to end: config loading, the
-// gateway over real provider adapters talking to the in-process mock
-// provider, health checks, readiness during shutdown and a clean stop.
+// Package main_test is the service's end-to-end spec. It runs the real Run,
+// wired the way production wires it, against fakes of the outside systems:
+// config loading, the gateway over real provider adapters talking to a fake
+// LLM provider, health checks and a clean stop.
+//
+// TestMain mirrors main.go step by step: it starts the resources the
+// service needs, builds the config that points at them, starts the service
+// and waits until it is healthy, runs the scenarios, then shuts the service
+// down gracefully and closes the resources. Scenarios that need a different
+// config start their own instance with startService.
+//
+// Files follow the service's design. main_test.go mirrors main.go: the
+// harness, its helpers, and the startup scenarios (config, logs, a clean
+// stop). Every other file covers one domain or use case end to end, named
+// after it: chat_test.go (the chat domain), policy_test.go (the model
+// chain). Once domains publish events and write to the database, each
+// scenario also asserts those.
 package main_test
 
 import (
@@ -10,6 +24,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -29,99 +45,113 @@ import (
 )
 
 const (
+	// waitFor bounds startup, each eventual check and shutdown.
 	waitFor = 5 * time.Second
-	tick    = 20 * time.Millisecond
-	// testProfileMockAddr is where configuration-test.yaml expects the mock.
-	testProfileMockAddr = "127.0.0.1:18090"
-	chatRequest         = `{"model":"anything","messages":[{"role":"user","content":"hi"}]}`
-	streamRequest       = `{"stream":true,"messages":[{"role":"user","content":"hi"}]}`
+	// tick is how often an eventual check polls.
+	tick = 20 * time.Millisecond
+	// testProfilePort must match server.port in configuration-test.yaml.
+	testProfilePort = "18080"
+	// testProfileLLMAddr must match the providers' base_url in
+	// configuration-test.yaml.
+	testProfileLLMAddr = "127.0.0.1:18090"
 )
 
-// freePort returns a port nothing listens on.
-func freePort(t *testing.T) string {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	_, port, err := net.SplitHostPort(listener.Addr().String())
-	require.NoError(t, err)
-	require.NoError(t, listener.Close())
-	return port
+var errRunStopped = errors.New("the service stopped before it was healthy")
+
+// serviceURL is the base URL of the service TestMain starts. Scenarios that
+// need no special config call it.
+var serviceURL string //nolint:gochecknoglobals // set once by TestMain, then only read
+
+func TestMain(m *testing.M) {
+	os.Exit(runE2E(m))
 }
 
-// writeConfig writes a config file and returns its path.
-func writeConfig(t *testing.T, content string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "configuration-test.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o600)) //nolint:gosec // path is under t.TempDir()
-	return path
-}
+// runE2E does what main.Run does in production, for the e2e tests, and
+// returns the exit code.
+func runE2E(m *testing.M) int {
+	// 1. Resources: the fake LLM provider the gateway calls. Database, queue
+	// and bucket containers start here as later phases add them.
+	llm, err := startFakeLLM(testProfileLLMAddr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "e2e: start the fake LLM provider:", err)
+		return 1
+	}
+	defer llm.Close()
 
-// fakeKeys supplies a made-up value for every API key variable.
-func fakeKeys(name string) string {
-	for _, suffix := range []string{"_KEY", "_KEY_PRIMARY", "_KEY_SECONDARY"} {
-		if strings.HasSuffix(name, suffix) {
-			return "fake-key-for-" + name
+	// 2. Config: the shipped test profile, which points at those resources.
+	args := []string{"-config", shipped("test")}
+
+	// 3. Start the service and wait until it is healthy.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- main.Run(ctx, io.Discard, args, fakeKeys) }()
+	serviceURL = "http://127.0.0.1:" + testProfilePort
+	if err := waitHealthy(serviceURL, done); err != nil {
+		fmt.Fprintln(os.Stderr, "e2e: start the service:", err)
+		return 1
+	}
+
+	// 4. Run the scenarios.
+	code := m.Run()
+
+	// 5. Graceful shutdown: Run must return nil soon after its context ends.
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "e2e: the service did not stop cleanly:", err)
+			code = 1
 		}
+	case <-time.After(waitFor):
+		fmt.Fprintln(os.Stderr, "e2e: the service did not stop within", waitFor)
+		code = 1
 	}
-	return ""
+	return code
 }
 
-func noEnv(string) string { return "" }
-
-// startMock serves the mock provider on addr ("" for any free port) and
-// returns its base URL.
-func startMock(t *testing.T, addr string) string {
-	t.Helper()
-	if addr == "" {
-		addr = "127.0.0.1:0"
+// waitHealthy polls baseURL/health until it answers 200, Run returns
+// (on done), or waitFor passes.
+func waitHealthy(baseURL string, done <-chan error) error {
+	deadline := time.Now().Add(waitFor)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			return fmt.Errorf("%w: %w", errRunStopped, err)
+		default:
+		}
+		if healthy(baseURL) {
+			return nil
+		}
+		time.Sleep(tick)
 	}
-	listener, err := net.Listen("tcp", addr)
-	require.NoError(t, err)
-	server := httptest.NewUnstartedServer(llm.NewServer(llm.Config{}).Handler())
-	require.NoError(t, server.Listener.Close())
-	server.Listener = listener
-	server.Start()
-	t.Cleanup(server.Close)
-	return server.URL
+	return fmt.Errorf("no healthy answer from %s within %s", baseURL, waitFor)
 }
 
-// addFault tells the mock at mockURL to fail.
-func addFault(t *testing.T, mockURL, fault string) {
-	t.Helper()
-	response := do(t, http.MethodPost, mockURL+"/_mock/faults", fault)
-	require.Less(t, response.code, 300, response.body)
-}
-
-type reply struct {
-	code   int
-	header http.Header
-	body   string
-}
-
-func do(t *testing.T, method, url, body string) reply {
-	t.Helper()
-	request, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
-	require.NoError(t, err)
+// healthy reports whether baseURL/health answers 200.
+func healthy(baseURL string) bool {
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, baseURL+"/health", nil)
+	if err != nil {
+		return false
+	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return reply{}
+		return false
 	}
-	defer func() { _ = response.Body.Close() }()
-	data, err := io.ReadAll(response.Body)
-	require.NoError(t, err)
-	return reply{code: response.StatusCode, header: response.Header, body: string(data)}
+	_ = response.Body.Close()
+	return response.StatusCode == http.StatusOK
 }
 
-// startService runs the service with the config at path until the test
-// ends, when it requires a clean shutdown. It returns the base URL.
+// startService runs another instance of the service, with the config at
+// path, until the test ends, when it requires a clean shutdown. It returns
+// the base URL.
 func startService(t *testing.T, port, path string, getenv func(string) string, logs io.Writer) string {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- main.Run(ctx, logs, []string{"-config", path}, getenv) }()
 	baseURL := "http://127.0.0.1:" + port
-	require.Eventually(t, func() bool { return do(t, http.MethodGet, baseURL+"/health", "").code == http.StatusOK },
-		waitFor, tick)
+	require.NoError(t, waitHealthy(baseURL, done))
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -139,9 +169,95 @@ func shipped(profile string) string {
 	return filepath.Join("..", "..", "resources", "config", "configuration-"+profile+".yaml")
 }
 
+// writeConfig writes a config file and returns its path.
+func writeConfig(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "configuration-test.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600)) //nolint:gosec // path is under t.TempDir()
+	return path
+}
+
+// freePort returns a port nothing listens on.
+func freePort(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+	require.NoError(t, listener.Close())
+	return port
+}
+
+// fakeKeys supplies a made-up value for every API key variable.
+func fakeKeys(name string) string {
+	for _, suffix := range []string{"_KEY", "_KEY_PRIMARY", "_KEY_SECONDARY"} {
+		if strings.HasSuffix(name, suffix) {
+			return "fake-key-for-" + name
+		}
+	}
+	return ""
+}
+
+func noEnv(string) string { return "" }
+
+// startFakeLLM serves the fake LLM provider (internal/mock/llm) on addr.
+// The caller closes it.
+func startFakeLLM(addr string) (*httptest.Server, error) {
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	server := httptest.NewUnstartedServer(llm.NewServer(llm.Config{}).Handler())
+	_ = server.Listener.Close()
+	server.Listener = listener
+	server.Start()
+	return server, nil
+}
+
+// startMock serves a fake LLM provider of the test's own, on a free port,
+// until the test ends, and returns its base URL. Use it to inject faults
+// without touching the provider TestMain started.
+func startMock(t *testing.T) string {
+	t.Helper()
+	server, err := startFakeLLM("127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// addFault tells the fake provider at mockURL to fail.
+func addFault(t *testing.T, mockURL, fault string) {
+	t.Helper()
+	response := do(t, http.MethodPost, mockURL+"/_mock/faults", fault)
+	require.Less(t, response.code, 300, response.body)
+}
+
+// reply is an HTTP response, read in full.
+type reply struct {
+	code   int
+	header http.Header
+	body   string
+}
+
+// do sends a request and reads the whole response. A connection error
+// returns the zero reply, so eventual checks can poll with it.
+func do(t *testing.T, method, url, body string) reply {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
+	require.NoError(t, err)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return reply{}
+	}
+	defer func() { _ = response.Body.Close() }()
+	data, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	return reply{code: response.StatusCode, header: response.Header, body: string(data)}
+}
+
 // gatewayConfig is a complete config: a model chain over the given
-// providers (name, mock URL), in order. The server block is last, so tests can add
-// keys to it.
+// providers (name, mock URL), in order. The server block is last, so tests
+// can add keys to it.
 func gatewayConfig(port string, providers ...[2]string) string {
 	var config strings.Builder
 	config.WriteString("service:\n  name: switchyard-e2e\nrouting:\n  backoff_base: 1ms\n  backoff_max: 1ms\nproviders:\n")
@@ -169,43 +285,6 @@ func events(body string) []string {
 	return data
 }
 
-// TestE2E_RunsWithTheTestProfile boots the service with the shipped test
-// config and the mock on that config's fixed ports, and uses the gateway.
-func TestE2E_RunsWithTheTestProfile(t *testing.T) {
-	t.Parallel()
-	startMock(t, testProfileMockAddr)
-	baseURL := startService(t, "18080", shipped("test"), fakeKeys, io.Discard)
-
-	assert.Equal(t, http.StatusOK, do(t, http.MethodGet, baseURL+"/ready", "").code)
-
-	answer := do(t, http.MethodPost, baseURL+"/v1/chat/completions", chatRequest)
-	require.Equal(t, http.StatusOK, answer.code, answer.body)
-	assert.Equal(t, "gemini-primary", answer.header.Get("X-Switchyard-Provider"))
-	assert.NotEmpty(t, answer.header.Get("X-Request-ID"))
-	assert.Contains(t, answer.body, llm.DefaultReply)
-	assert.Contains(t, answer.body, `"model":"gemini-3.6-flash"`, "the model that answered")
-
-	stream := do(t, http.MethodPost, baseURL+"/v1/chat/completions", streamRequest)
-	require.Equal(t, http.StatusOK, stream.code, stream.body)
-	data := events(stream.body)
-	require.GreaterOrEqual(t, len(data), 3)
-	assert.Equal(t, "[DONE]", data[len(data)-1])
-	assert.Contains(t, data[len(data)-2], `"finish_reason":"stop"`)
-	var text strings.Builder
-	for _, payload := range data[:len(data)-1] {
-		var chunk struct {
-			Choices []struct {
-				Delta struct {
-					Content string `json:"content"`
-				} `json:"delta"`
-			} `json:"choices"`
-		}
-		require.NoError(t, json.Unmarshal([]byte(payload), &chunk))
-		text.WriteString(chunk.Choices[0].Delta.Content)
-	}
-	assert.Equal(t, llm.DefaultReply, text.String())
-}
-
 func TestE2E_ShippedConfigsAreValid(t *testing.T) {
 	t.Parallel()
 	for _, profile := range []string{"local"} {
@@ -219,45 +298,6 @@ func TestE2E_ShippedConfigsAreValid(t *testing.T) {
 			startService(t, port, writeConfig(t, config), fakeKeys, io.Discard)
 		})
 	}
-}
-
-func TestE2E_GeminiQuotaFallsBackToSecondKey(t *testing.T) {
-	t.Parallel()
-	primary, secondary := startMock(t, ""), startMock(t, "")
-	addFault(t, primary, `{"status":429}`) // key A's quota is gone, for good
-	port := freePort(t)
-	baseURL := startService(t, port,
-		writeConfig(t, gatewayConfig(port, [2]string{"gemini-primary", primary}, [2]string{"gemini-secondary", secondary})),
-		fakeKeys, io.Discard)
-
-	answer := do(t, http.MethodPost, baseURL+"/v1/chat/completions", chatRequest)
-	require.Equal(t, http.StatusOK, answer.code, answer.body)
-	assert.Equal(t, "gemini-secondary", answer.header.Get("X-Switchyard-Provider"))
-	assert.Contains(t, do(t, http.MethodGet, primary+"/_mock/requests", "").body, `"gemini-3.6-flash":1`,
-		"key A was tried once: its quota error asks for a longer wait than backoff_max, so no retry")
-}
-
-func TestE2E_AllProvidersDown502ListsAttempts(t *testing.T) {
-	t.Parallel()
-	primary, secondary := startMock(t, ""), startMock(t, "")
-	addFault(t, primary, `{"status":503}`)
-	addFault(t, secondary, `{"status":500}`)
-	port := freePort(t)
-	baseURL := startService(t, port,
-		writeConfig(t, gatewayConfig(port, [2]string{"gemini-primary", primary}, [2]string{"gemini-secondary", secondary})),
-		fakeKeys, io.Discard)
-
-	answer := do(t, http.MethodPost, baseURL+"/v1/chat/completions", chatRequest)
-	assert.Equal(t, http.StatusBadGateway, answer.code)
-	var body struct {
-		Error struct {
-			Code     string           `json:"code"`
-			Attempts []map[string]any `json:"attempts"`
-		} `json:"error"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(answer.body), &body))
-	assert.Equal(t, "upstream_unavailable", body.Error.Code)
-	assert.Len(t, body.Error.Attempts, 4, "two tries on each key")
 }
 
 func TestE2E_LogsWithTheConfiguredName(t *testing.T) {
@@ -298,6 +338,8 @@ func TestE2E_RejectsBadConfig(t *testing.T) {
 		"unknown key":     {args: configFile(valid + "  listen: :80\n"), wantErr: "listen"},
 		"bad drain":       {args: configFile("server:\n  drain_timeout: -1s\n"), wantErr: "server.drain_timeout"},
 		"bad header wait": {args: configFile("server:\n  read_header_timeout: -1s\n"), wantErr: "server.read_header_timeout"},
+		"bad idle":        {args: configFile("server:\n  idle_timeout: -1s\n"), wantErr: "server.idle_timeout"},
+		"bad delay":       {args: configFile("server:\n  shutdown_delay: -1s\n"), wantErr: "server.shutdown_delay"},
 		"no port":         {args: configFile("server:\n  drain_timeout: 1s\n"), wantErr: "server.port"},
 		"port too high":   {args: configFile("server:\n  port: 70000\n"), wantErr: "server.port"},
 		"no name":         {args: configFile("server:\n  port: 8080\n"), wantErr: "service.name"},
@@ -337,4 +379,36 @@ func TestE2E_RejectsBadConfig(t *testing.T) {
 			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
+}
+
+// TestE2E_ShutdownTurnsReadinessOffBeforeStopping: after shutdown starts,
+// the service keeps serving for server.shutdown_delay with /ready at 503, so
+// load balancers stop sending traffic before connections are refused; then
+// Run returns nil.
+func TestE2E_ShutdownTurnsReadinessOffBeforeStopping(t *testing.T) {
+	t.Parallel()
+	port := freePort(t)
+	config := gatewayConfig(port, [2]string{"gemini-primary", "http://127.0.0.1:1"}) + "  shutdown_delay: 1s\n"
+	args := []string{"-config", writeConfig(t, config)}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- main.Run(ctx, io.Discard, args, fakeKeys) }()
+	baseURL := "http://127.0.0.1:" + port
+	require.NoError(t, waitHealthy(baseURL, done))
+	require.Equal(t, http.StatusOK, do(t, http.MethodGet, baseURL+"/ready", "").code)
+
+	cancel()
+	require.Eventually(t, func() bool {
+		return do(t, http.MethodGet, baseURL+"/ready", "").code == http.StatusServiceUnavailable
+	}, waitFor, tick, "/ready turns 503 once shutdown starts")
+	assert.Equal(t, http.StatusOK, do(t, http.MethodGet, baseURL+"/health", "").code, "still serving during the delay")
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(waitFor):
+		t.Fatal("Run did not stop after the shutdown delay")
+	}
+	assert.Equal(t, 0, do(t, http.MethodGet, baseURL+"/health", "").code, "connections are refused after shutdown")
 }

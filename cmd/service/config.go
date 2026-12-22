@@ -5,16 +5,11 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"time"
 
-	"github.com/hammadallauddin/switchyard/internal/app/provider"
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
 	"github.com/hammadallauddin/switchyard/internal/domain/chat"
 	"github.com/hammadallauddin/switchyard/internal/domain/policy"
-	"github.com/hammadallauddin/switchyard/internal/integrations/anthropic"
-	"github.com/hammadallauddin/switchyard/internal/integrations/gemini"
-	"github.com/hammadallauddin/switchyard/internal/integrations/openaicompat"
 	"github.com/hammadallauddin/switchyard/internal/platform"
 )
 
@@ -29,6 +24,8 @@ const (
 	defaultDrainTimeout = 10 * time.Second
 	// maxPort is the highest TCP port.
 	maxPort = 65535
+	// defaultIdleTimeout closes keep-alive connections left idle this long.
+	defaultIdleTimeout = 120 * time.Second
 	// defaultReadHeaderTimeout bounds slow clients when the config sets
 	// none; there is no write timeout, so slow streams are not cut.
 	defaultReadHeaderTimeout = 5 * time.Second
@@ -40,6 +37,8 @@ var (
 	errInvalidPort     = errors.New("server.port must be between 1 and 65535")
 	errNegativeDrain   = errors.New("server.drain_timeout must not be negative")
 	errNegativeHeader  = errors.New("server.read_header_timeout must not be negative")
+	errNegativeIdle    = errors.New("server.idle_timeout must not be negative")
+	errNegativeDelay   = errors.New("server.shutdown_delay must not be negative")
 	errMissingName     = errors.New("service.name is required")
 	errInvalidLevel    = errors.New("log.level must be debug, info, warn or error")
 	errUnexpectedArgs  = errors.New("unexpected arguments")
@@ -75,6 +74,8 @@ type logConfig struct {
 type serverConfig struct {
 	Port              int           `yaml:"port"`                // TCP port, on every interface
 	ReadHeaderTimeout time.Duration `yaml:"read_header_timeout"` // zero uses defaultReadHeaderTimeout
+	IdleTimeout       time.Duration `yaml:"idle_timeout"`        // zero uses defaultIdleTimeout
+	ShutdownDelay     time.Duration `yaml:"shutdown_delay"`      // not ready, still serving, before the drain
 	DrainTimeout      time.Duration `yaml:"drain_timeout"`       // zero uses defaultDrainTimeout
 }
 
@@ -132,21 +133,30 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	if err := platform.LoadYAML(*path, &cfg); err != nil {
 		return config{}, err
 	}
-	if cfg.Server.DrainTimeout == 0 {
-		cfg.Server.DrainTimeout = defaultDrainTimeout
-	}
-	if cfg.Server.ReadHeaderTimeout == 0 {
-		cfg.Server.ReadHeaderTimeout = defaultReadHeaderTimeout
-	}
-	for i := range cfg.Model.Chain {
-		if cfg.Model.Chain[i].MaxOutputTokens == 0 {
-			cfg.Model.Chain[i].MaxOutputTokens = defaultMaxOutputTokens
-		}
-	}
+	cfg = cfg.withDefaults()
 	if err := cfg.validate(); err != nil {
 		return config{}, fmt.Errorf("invalid config %s: %w", *path, err)
 	}
 	return cfg, nil
+}
+
+// withDefaults returns c with the settings the file left at zero filled in.
+func (c config) withDefaults() config {
+	if c.Server.DrainTimeout == 0 {
+		c.Server.DrainTimeout = defaultDrainTimeout
+	}
+	if c.Server.IdleTimeout == 0 {
+		c.Server.IdleTimeout = defaultIdleTimeout
+	}
+	if c.Server.ReadHeaderTimeout == 0 {
+		c.Server.ReadHeaderTimeout = defaultReadHeaderTimeout
+	}
+	for i := range c.Model.Chain {
+		if c.Model.Chain[i].MaxOutputTokens == 0 {
+			c.Model.Chain[i].MaxOutputTokens = defaultMaxOutputTokens
+		}
+	}
+	return c
 }
 
 // validate reports every invalid setting.
@@ -158,15 +168,7 @@ func (c config) validate() error {
 	if !validLevel(c.Log.Level) {
 		errs = append(errs, errInvalidLevel)
 	}
-	if c.Server.Port < 1 || c.Server.Port > maxPort {
-		errs = append(errs, errInvalidPort)
-	}
-	if c.Server.DrainTimeout < 0 {
-		errs = append(errs, errNegativeDrain)
-	}
-	if c.Server.ReadHeaderTimeout < 0 {
-		errs = append(errs, errNegativeHeader)
-	}
+	errs = append(errs, c.Server.validate()...)
 	if c.Routing.Retries != nil && *c.Routing.Retries < 0 {
 		errs = append(errs, fmt.Errorf("routing.retries %w", errNegativeSetting))
 	}
@@ -197,34 +199,6 @@ func (c config) validateProvidersAndModel() []error {
 		}
 	}
 	return errs
-}
-
-// buildProviders builds every provider instance, reading each key from
-// the environment.
-func (c config) buildProviders(getenv func(string) string) (map[string]provider.Provider, error) {
-	factory := provider.NewFactory()
-	gemini.Register(factory)
-	openaicompat.Register(factory)
-	anthropic.Register(factory)
-	client := &http.Client{} // shared, so connections are pooled; timeouts are per call
-	providers := make(map[string]provider.Provider, len(c.Providers))
-	for _, instance := range c.Providers {
-		var key platform.Secret
-		if instance.KeyVar != "" {
-			var err error
-			if key, err = platform.LoadSecret(getenv, instance.KeyVar); err != nil {
-				return nil, fmt.Errorf("provider %s: %w", instance.Name, err)
-			}
-		}
-		built, err := factory.Build(provider.Config{
-			Name: instance.Name, Type: instance.Type, BaseURL: instance.BaseURL, APIKey: key, Timeout: instance.Timeout,
-		}, client)
-		if err != nil {
-			return nil, err
-		}
-		providers[instance.Name] = built
-	}
-	return providers, nil
 }
 
 // route returns the model chain as the route every request takes.
@@ -259,6 +233,29 @@ func (c config) routerOptions() routing.Options {
 	set(&opts.RequestTimeout, c.Routing.RequestTimeout)
 	set(&opts.StreamIdleTimeout, c.Routing.StreamIdleTimeout)
 	return opts
+}
+
+// validate reports every invalid setting in the server block.
+func (s serverConfig) validate() []error {
+	var errs []error
+	if s.Port < 1 || s.Port > maxPort {
+		errs = append(errs, errInvalidPort)
+	}
+	negative := []struct {
+		value time.Duration
+		err   error
+	}{
+		{s.DrainTimeout, errNegativeDrain},
+		{s.IdleTimeout, errNegativeIdle},
+		{s.ShutdownDelay, errNegativeDelay},
+		{s.ReadHeaderTimeout, errNegativeHeader},
+	}
+	for _, setting := range negative {
+		if setting.value < 0 {
+			errs = append(errs, setting.err)
+		}
+	}
+	return errs
 }
 
 // validLevel reports whether level is a log level slog knows, or empty.

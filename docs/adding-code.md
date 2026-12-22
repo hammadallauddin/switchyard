@@ -38,7 +38,7 @@ Imports point inward only: `cmd → infra / integrations → app → domain`.
    ```
 
    A new controller also gets a field in `rest.Controllers` and is built in
-   `cmd/service/main.go`.
+   `services.controllers` in `cmd/service/main.go`.
 4. **Docs**: `make docs` regenerates `api/openapi/switchyard.yaml` and
    `.json`. Never edit those by hand. The spec test fails if a route has no
    swag comment.
@@ -46,7 +46,7 @@ Imports point inward only: `cmd → infra / integrations → app → domain`.
    the service, and a stage in `tests/acceptance` for each response code the
    swag comment documents (`make acceptance-coverage` fails otherwise). A
    code no running service can be made to give goes in `notInAcceptance`
-   in `internal/infra/rest/acceptance_coverage_test.go`, with the reason.
+   in `internal/infra/rest/acceptance_test.go`, with the reason.
 
 ## A domain concept
 
@@ -66,6 +66,8 @@ Imports point inward only: `cmd → infra / integrations → app → domain`.
 - Constructor `New(deps..., opts Options) *Service` (like `routing.New`). Every tunable value goes
   in `Options`, and from there into the config.
 - Tests use hand-written fakes of those interfaces.
+- Wire it in `newServices` in `cmd/service/main.go`, passing in the
+  resources it needs (see "An outside resource" below).
 
 ## An LLM provider
 
@@ -75,9 +77,23 @@ methods), `wire.go` (its JSON shapes), `stream.go` (its stream format).
 1. Map the provider's errors to `*provider.Error` (status, `Retryable`,
    `RetryAfter`), so the router knows whether to retry, fall back or give up.
 2. Give the package a `Register(factory)` function and call it in
-   `buildProviders` in `cmd/service/config.go`.
+   `openProviders` in `cmd/service/main.go`.
 3. Tests run against `httptest`; add its API to `internal/mock/llm` if the
    e2e spec should cover it.
+
+## An outside resource (database pool, queue, bucket)
+
+`cmd/service/main.go` opens every resource, and `main_test.go` does the
+same for the e2e tests. Add a resource in both:
+
+1. **`main.go`**: a field in `resources`, opened in `openResources` from its
+   config block (connection settings, pool size), closed in
+   `resources.close` (in reverse order), and passed to the services that
+   need it in `newServices`. If readiness depends on it, give
+   `platform.NewHealth` a check that pings it.
+2. **`main_test.go`**: start it in `runE2E` step 1, as a container
+   (Testcontainers) or an in-process fake (a `start<Name>` helper in
+   `main_test.go`), and point the test profile at it.
 
 ## A config setting
 
@@ -110,3 +126,21 @@ When it does:
    leaves the package unwrapped.
 4. **Tests**: an integration test (build tag `integration`) against a real
    Postgres from Testcontainers, with the real migrations.
+
+## Naming
+
+- **Files** are named after what they hold: `chat_controller.go`, `router.go`.
+  A test file is named after the file it tests: `router.go` →
+  `router_test.go`.
+- **E2e tests** (`cmd/service`) are organised by domain or use case, the way
+  the service is designed: `chat_test.go` covers the chat domain,
+  `policy_test.go` the model chain, and `main_test.go` mirrors `main.go`
+  (harness and startup). A new domain or use case gets its own
+  `<domain>_test.go`. Once domains raise events, each scenario asserts the
+  whole effect: the API answer, the database change and the published
+  event.
+- **Tests** are `Test<Type>_<Behaviour>` for the type or function under test:
+  `TestChatController_BodyTooLarge`, `TestBreaker_OpensAfterNFailures`. E2e
+  tests are `TestE2E_<Behaviour>`.
+- **Folders** are packages: short, lowercase, one word, no stutter
+  (`routing.Router`, not `routing.RoutingService`).

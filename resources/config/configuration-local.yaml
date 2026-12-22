@@ -22,6 +22,12 @@ server:
   port: 8080
   # How long a client may take to send its request headers.
   read_header_timeout: 5s
+  # How long a keep-alive connection may stay idle before it is closed.
+  idle_timeout: 120s
+  # How long, after SIGTERM, the service keeps serving with /ready at 503 so
+  # load balancers stop sending traffic. 0 here: no load balancer; a few
+  # seconds where one routes traffic.
+  shutdown_delay: 0s
   # How long in-flight requests get to finish on shutdown (SIGTERM).
   drain_timeout: 10s
 
