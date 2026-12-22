@@ -3,12 +3,17 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -109,4 +114,35 @@ func TestEncodeEvent_EveryEvent(t *testing.T) {
 	_, subject, err := encodeEvent(tenancy.KeyRevoked{TeamID: "t", KeyID: "k"})
 	require.NoError(t, err)
 	assert.Equal(t, "k", subject)
+}
+
+func TestEncodeEvent_MatchesTheSchema(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "resources", "schemas", "tenancy-event.v1.json"))
+	require.NoError(t, err)
+	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+	require.NoError(t, err)
+	compiler := jsonschema.NewCompiler()
+	compiler.AssertFormat()
+	require.NoError(t, compiler.AddResource("tenancy-event.v1.json", document))
+	schema, err := compiler.Compile("tenancy-event.v1.json")
+	require.NoError(t, err)
+
+	teamID, keyID, expiry := uuid.NewString(), uuid.NewString(), testNow.Add(time.Hour)
+	limits := tenancy.Limits{RPS: 20, Burst: 40}
+	for _, event := range []tenancy.Event{
+		tenancy.TeamCreated{TeamID: teamID, Slug: "alpha", Name: "Alpha", Limits: limits, BudgetMicros: 0, At: testNow},
+		tenancy.TeamLimitsChanged{TeamID: teamID, Limits: limits, At: testNow},
+		tenancy.TeamBudgetChanged{TeamID: teamID, BudgetMicros: 0, At: testNow},
+		tenancy.TeamArchived{TeamID: teamID, At: testNow},
+		tenancy.KeyIssued{KeyID: keyID, TeamID: teamID, Name: "ci", Prefix: "sk-sy-abcd", ExpiresAt: &expiry, At: testNow},
+		tenancy.KeyIssued{KeyID: keyID, TeamID: teamID, Name: "ci", Prefix: "sk-sy-abcd", At: testNow},
+		tenancy.KeyRevoked{KeyID: keyID, TeamID: teamID, At: testNow},
+	} {
+		body, _, err := encodeEvent(event)
+		require.NoError(t, err)
+		value, err := jsonschema.UnmarshalJSON(bytes.NewReader(body))
+		require.NoError(t, err)
+		assert.NoError(t, schema.Validate(value), event.EventName())
+	}
 }
