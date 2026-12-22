@@ -7,9 +7,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// ledgerWait bounds how long a call takes to reach the ledger. It is longer
+// than waitFor: other instances the e2e tests start join and leave the
+// ledger's consumer group, and a rebalance can take a few heartbeats (3s).
+const ledgerWait = 15 * time.Second
 
 // ledgerRows is what the ledger holds for one team.
 type ledgerRows struct {
@@ -19,16 +25,24 @@ type ledgerRows struct {
 	totals   int64 // daily_spend_totals cost
 }
 
-func ledgerOf(t *testing.T, teamID string) ledgerRows {
+// ledgerOf reads the ledger's rows for teamID. It runs inside
+// require.Eventually, so it reports a failed query as no rows (assertions
+// inside the condition's goroutine would only stop that goroutine).
+func ledgerOf(t *testing.T, pool *pgxpool.Pool, teamID string) ledgerRows {
 	t.Helper()
-	pool := openDatabase(t)
 	var rows ledgerRows
-	require.NoError(t, pool.QueryRow(t.Context(),
+	err := pool.QueryRow(t.Context(),
 		"SELECT count(*), coalesce(sum(cost_micros), 0) FROM usage_events WHERE team_id = $1", teamID).
-		Scan(&rows.events, &rows.cost))
-	require.NoError(t, pool.QueryRow(t.Context(),
-		"SELECT coalesce(sum(requests), 0), coalesce(sum(cost_micros), 0) FROM daily_spend_totals WHERE team_id = $1",
-		teamID).Scan(&rows.requests, &rows.totals))
+		Scan(&rows.events, &rows.cost)
+	if err == nil {
+		err = pool.QueryRow(t.Context(),
+			"SELECT coalesce(sum(requests), 0), coalesce(sum(cost_micros), 0) FROM daily_spend_totals WHERE team_id = $1",
+			teamID).Scan(&rows.requests, &rows.totals)
+	}
+	if err != nil {
+		t.Logf("read the ledger: %v", err)
+		return ledgerRows{}
+	}
 	return rows
 }
 
@@ -51,10 +65,10 @@ func TestE2E_EachCallIsRecordedInTheLedgerAndReported(t *testing.T) {
 		charged += int64(event["cost_micros"].(float64))
 	}
 	want := ledgerRows{events: 2, cost: charged, requests: 2, totals: charged}
-	require.Eventually(t, func() bool { return ledgerOf(t, teamID) == want }, waitFor, tick,
+	pool := openDatabase(t)
+	require.Eventually(t, func() bool { return ledgerOf(t, pool, teamID) == want }, ledgerWait, tick,
 		"the ledger holds both calls once")
 
-	pool := openDatabase(t)
 	for _, event := range events {
 		var stored string
 		require.NoError(t, pool.QueryRow(t.Context(),

@@ -52,8 +52,6 @@ func (f *fakeGroup) CommitRecords(_ context.Context, records ...*kgo.Record) err
 	return nil
 }
 
-func (*fakeGroup) AllowRebalance() {}
-
 func (f *fakeGroup) commits() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

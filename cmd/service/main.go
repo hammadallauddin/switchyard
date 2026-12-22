@@ -245,7 +245,7 @@ func (r *resources) ready(ctx context.Context) error {
 // close releases the resources, in reverse order of opening.
 func (r *resources) close() {
 	if r.ledgerFeed != nil {
-		r.ledgerFeed.CloseAllowingRebalance()
+		r.ledgerFeed.Close()
 	}
 	if r.valkey != nil {
 		_ = r.valkey.Close()

@@ -34,11 +34,10 @@ const (
 var errUnknownSchema = errors.New("unknown schema_version")
 
 // groupConsumer is the part of a Kafka group consumer Consumer uses;
-// *kgo.Client, built with BlockRebalanceOnPoll, is one.
+// *kgo.Client is one.
 type groupConsumer interface {
 	PollFetches(ctx context.Context) kgo.Fetches
 	CommitRecords(ctx context.Context, records ...*kgo.Record) error
-	AllowRebalance()
 }
 
 // recorder stores events; postgres.Ledger is one. inserted is false for an
@@ -55,7 +54,8 @@ type ConsumerOptions struct {
 
 // Consumer reads usage events from Topic into the ledger. Delivery is at
 // least once: offsets are committed only after their events are stored,
-// and the store ignores events it already has.
+// a rebalance may hand uncommitted records to another replica, and the
+// store ignores events it already has.
 type Consumer struct {
 	client groupConsumer
 	store  recorder
@@ -95,7 +95,6 @@ func (c *Consumer) Run(ctx context.Context) {
 			done = append(done, record)
 		}
 		c.commit(ctx, done)
-		c.client.AllowRebalance()
 	}
 }
 

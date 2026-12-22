@@ -64,11 +64,11 @@ type KafkaGroup struct {
 
 // NewKafkaGroupConsumer connects a member of group. The group's members
 // share the topic's partitions; a new group starts at the topic's start.
-// Offsets are committed only by the caller (CommitRecords), and a rebalance
-// waits until the caller calls AllowRebalance after each poll, so records
-// in hand are never handed to another member. Close it with
-// CloseAllowingRebalance (Close can wait forever on the blocked
-// rebalance): the member leaves the group.
+// Offsets are committed only by the caller (CommitRecords), after it has
+// handled the records. A rebalance can hand a partition to another member
+// before the records in hand are committed, so they may be read twice: the
+// caller must handle a record more than once safely. Close it when done:
+// the member leaves the group.
 func NewKafkaGroupConsumer(
 	ctx context.Context, brokers []string, clientID string, group KafkaGroup,
 ) (*kgo.Client, error) {
@@ -79,7 +79,6 @@ func NewKafkaGroupConsumer(
 		kgo.ConsumeTopics(group.Topic),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 		kgo.DisableAutoCommit(),
-		kgo.BlockRebalanceOnPoll(),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create kafka group consumer: %w", err)

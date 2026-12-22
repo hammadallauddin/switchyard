@@ -71,15 +71,14 @@ func TestKafka_GroupResumesFromItsCommittedOffset(t *testing.T) {
 		fetches := first.PollFetches(ctx)
 		require.NoError(t, fetches.Err())
 		read = append(read, fetches.Records()...)
-		first.AllowRebalance()
 	}
 	assert.Equal(t, []byte("one"), read[0].Value, "a new group starts at the topic's start")
 	require.NoError(t, first.CommitRecords(ctx, read[0])) // only the first is done
-	first.CloseAllowingRebalance()
+	first.Close()
 
 	second, err := NewKafkaGroupConsumer(ctx, []string{kafka.Broker}, "switchyard-test", group)
 	require.NoError(t, err)
-	t.Cleanup(second.CloseAllowingRebalance)
+	t.Cleanup(second.Close)
 	fetches := second.PollFetches(ctx)
 	require.NoError(t, fetches.Err())
 	require.NotEmpty(t, fetches.Records())
