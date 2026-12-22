@@ -78,6 +78,12 @@ secrets: ## Create the local stack's secrets in deploy/secrets/ (git-ignored) if
 		"$$(cat deploy/secrets/postgres_password)" > deploy/secrets/database_url
 	@test -s deploy/secrets/admin_token || \
 		(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' > deploy/secrets/admin_token)
+	@test -s deploy/secrets/valkey_password || \
+		(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' > deploy/secrets/valkey_password)
+	@test -s deploy/secrets/valkey_users.acl || \
+		printf 'user default off\nuser switchyard on #%s ~ratelimit:* ~spend:* -@all +@read +@write +@scripting +@connection\n' \
+		"$$(tr -d '\n' < deploy/secrets/valkey_password | sha256sum | cut -d' ' -f1)" \
+		> deploy/secrets/valkey_users.acl
 
 # ---- Tests ------------------------------------------------------------------
 

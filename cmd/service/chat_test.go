@@ -32,14 +32,14 @@ func TestE2E_ChatCompletion(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, do(t, http.MethodGet, baseURL+"/ready", "").code)
 
-	answer := do(t, http.MethodPost, baseURL+"/v1/chat/completions", chatRequest)
+	answer := callGateway(t, chatRequest)
 	require.Equal(t, http.StatusOK, answer.code, answer.body)
 	assert.Equal(t, "gemini-primary", answer.header.Get("X-Switchyard-Provider"))
 	assert.NotEmpty(t, answer.header.Get("X-Request-ID"))
 	assert.Contains(t, answer.body, llm.DefaultReply)
 	assert.Contains(t, answer.body, `"model":"gemini-3.6-flash"`, "the model that answered")
 
-	stream := do(t, http.MethodPost, baseURL+"/v1/chat/completions", streamRequest)
+	stream := callGateway(t, streamRequest)
 	require.Equal(t, http.StatusOK, stream.code, stream.body)
 	data := events(stream.body)
 	require.GreaterOrEqual(t, len(data), 3)
@@ -74,7 +74,7 @@ func TestE2E_ChatRejectsInvalidRequests(t *testing.T) {
 	for name, body := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			answer := do(t, http.MethodPost, serviceURL+"/v1/chat/completions", body)
+			answer := callGateway(t, body)
 			assert.Equal(t, http.StatusBadRequest, answer.code, answer.body)
 			assert.Contains(t, answer.body, `"type":"invalid_request_error"`)
 		})

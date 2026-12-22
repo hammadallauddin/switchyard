@@ -3,7 +3,8 @@
 // into it as they are built. Today it serves the OpenAI-compatible gateway
 // over the providers and model chain in its config, health checks, and,
 // when controlplane.enabled is set, the admin API for teams and API keys,
-// backed by PostgreSQL, with domain events relayed to Kafka.
+// backed by PostgreSQL, with domain events relayed to Kafka; the gateway
+// then accepts only active team keys.
 //
 // This file is the composition root: it opens every resource the service
 // uses, injects them into the services, builds the HTTP server, and owns
@@ -13,6 +14,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -27,21 +29,35 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 	"github.com/twmb/franz-go/pkg/kgo"
 
+	"github.com/hammadallauddin/switchyard/internal/app/access"
 	"github.com/hammadallauddin/switchyard/internal/app/admin"
+	"github.com/hammadallauddin/switchyard/internal/app/completion"
 	"github.com/hammadallauddin/switchyard/internal/app/provider"
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
+	"github.com/hammadallauddin/switchyard/internal/app/spending"
+	"github.com/hammadallauddin/switchyard/internal/domain/budget"
 	"github.com/hammadallauddin/switchyard/internal/domain/policy"
+	"github.com/hammadallauddin/switchyard/internal/infra/changefeed"
 	"github.com/hammadallauddin/switchyard/internal/infra/outboxrelay"
 	"github.com/hammadallauddin/switchyard/internal/infra/postgres"
 	"github.com/hammadallauddin/switchyard/internal/infra/rest"
+	"github.com/hammadallauddin/switchyard/internal/infra/usagefeed"
+	"github.com/hammadallauddin/switchyard/internal/infra/valkey"
 	"github.com/hammadallauddin/switchyard/internal/integrations/anthropic"
 	"github.com/hammadallauddin/switchyard/internal/integrations/gemini"
 	"github.com/hammadallauddin/switchyard/internal/integrations/openaicompat"
 	"github.com/hammadallauddin/switchyard/internal/platform"
 	"github.com/hammadallauddin/switchyard/resources/database"
 )
+
+// usageFlushTimeout bounds how long shutdown waits for usage events to send.
+const usageFlushTimeout = 5 * time.Second
+
+// errKeysNotLoaded fails readiness until the gateway has its first key snapshot.
+var errKeysNotLoaded = errors.New("team keys not loaded yet")
 
 const (
 	// binaryName names the flag set and the error logged when no config
@@ -68,7 +84,8 @@ func main() {
 //  2. Resources: every outside system the service talks to (openResources).
 //  3. Services, each given the resources it needs (newServices).
 //  4. The HTTP server: port and timeouts (newServer).
-//  5. Background work (the outbox relay) starts beside the server.
+//  5. Background work (the outbox relay, the key sync) starts beside the
+//     server.
 //  6. Serve, then shut down gracefully (serve); stop the background work
 //     once requests have drained, so their events are still relayed; close
 //     the resources.
@@ -91,7 +108,7 @@ func Run(ctx context.Context, logOutput io.Writer, args []string, getenv func(st
 	if err != nil {
 		return err
 	}
-	health := platform.NewHealth(res.ready)
+	health := platform.NewHealth(svc.ready(res))
 	server := newServer(cfg.Server, rest.NewHandler(logger, svc.controllers(health, logger)))
 	stopBackground := svc.startBackground(ctx)
 
@@ -119,6 +136,11 @@ type resources struct {
 	pool *pgxpool.Pool
 	// kafka produces domain events (control plane only; else nil).
 	kafka *kgo.Client
+	// tenancyFeed reads the control plane's events back, so the gateway
+	// reloads its keys when they change (control plane only; else nil).
+	tenancyFeed *kgo.Client
+	// valkey holds the rate limit buckets (control plane only; else nil).
+	valkey *redis.Client
 }
 
 // openResources opens every resource the config names; if one fails, the
@@ -165,9 +187,26 @@ func (r *resources) openControlPlane(
 	if r.kafka, err = platform.NewKafkaProducer(ctx, cfg.Kafka.Brokers, cfg.Service.Name); err != nil {
 		return err
 	}
-	return platform.EnsureKafkaTopic(ctx, r.kafka, platform.KafkaTopic{
-		Name: postgres.TenancyTopic, Partitions: cfg.Kafka.TopicPartitions, Replicas: cfg.Kafka.TopicReplicas,
+	for _, topic := range []string{postgres.TenancyTopic, usagefeed.Topic} {
+		if err := platform.EnsureKafkaTopic(ctx, r.kafka, platform.KafkaTopic{
+			Name: topic, Partitions: cfg.Kafka.TopicPartitions, Replicas: cfg.Kafka.TopicReplicas,
+		}); err != nil {
+			return err
+		}
+	}
+	if r.tenancyFeed, err = platform.NewKafkaConsumer(
+		ctx, cfg.Kafka.Brokers, cfg.Service.Name, postgres.TenancyTopic,
+	); err != nil {
+		return err
+	}
+	password, err := platform.LoadSecret(getenv, cfg.Valkey.PasswordVar)
+	if err != nil {
+		return fmt.Errorf("valkey: %w", err)
+	}
+	r.valkey, err = platform.OpenValkey(ctx, platform.ValkeyServer{
+		Addr: cfg.Valkey.Addr, Username: cfg.Valkey.Username, Password: password,
 	})
+	return err
 }
 
 // ready reports whether the service can do its work: with the control
@@ -184,6 +223,12 @@ func (r *resources) ready(ctx context.Context) error {
 
 // close releases the resources, in reverse order of opening.
 func (r *resources) close() {
+	if r.valkey != nil {
+		_ = r.valkey.Close()
+	}
+	if r.tenancyFeed != nil {
+		r.tenancyFeed.Close()
+	}
 	if r.kafka != nil {
 		r.kafka.Close()
 	}
@@ -229,10 +274,22 @@ type services struct {
 	router *routing.Router
 	// route is the model chain every AI request takes.
 	route policy.Route
-	// admin, adminAuth and relay are the control plane; nil while it is off.
+	// The control plane; all nil while it is off.
 	admin     *admin.Service
 	adminAuth *rest.AdminAuth
 	relay     *outboxrelay.Relay
+	// keys is the gateway's snapshot of active team keys, kept current by
+	// keySync from the database and the tenancy events in tenancyFeed.
+	keys        *access.Store
+	keySync     *access.Syncer
+	tenancyFeed *kgo.Client
+	// limiter holds each team to its rate limit.
+	limiter *valkey.Limiter
+	// completions answers chat requests; with the control plane on, within
+	// each team's budget, publishing a usage event per call.
+	completions *completion.Service
+	usage       *usagefeed.Publisher
+	logger      *slog.Logger
 }
 
 // newServices builds the services, injecting the resources each one needs.
@@ -240,8 +297,10 @@ func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(st
 	svc := services{
 		router: routing.New(res.providers, cfg.routerOptions()),
 		route:  cfg.route(),
+		logger: logger,
 	}
 	if !cfg.ControlPlane.Enabled {
+		svc.completions = completion.New(svc.router, svc.route, nil, nil, time.Now)
 		return svc, nil
 	}
 	token, err := platform.LoadSecret(getenv, cfg.ControlPlane.AdminTokenVar)
@@ -258,36 +317,81 @@ func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(st
 	svc.relay = outboxrelay.New(postgres.NewOutbox(res.pool, time.Now), res.kafka, outboxrelay.Options{
 		Interval: cfg.ControlPlane.OutboxInterval, BatchSize: cfg.ControlPlane.OutboxBatchSize,
 	}, logger)
+	svc.keys = &access.Store{}
+	svc.keySync = access.NewSyncer(repository, svc.keys, access.SyncerOptions{
+		Poll: cfg.ControlPlane.KeysPollInterval,
+	}, logger)
+	svc.tenancyFeed = res.tenancyFeed
+	svc.limiter = valkey.NewLimiter(res.valkey, time.Now)
+	tracker := spending.NewTracker(valkey.NewSpendCounter(res.valkey), noLedgerYet{}, spending.Options{
+		Replicas: cfg.ControlPlane.GatewayReplicas, Now: time.Now,
+	}, logger)
+	svc.usage = usagefeed.New(res.kafka, logger)
+	svc.completions = completion.New(svc.router, svc.route, tracker, svc.usage, time.Now)
 	return svc, nil
+}
+
+// noLedgerYet is the month-to-date spend source until the ledger (Phase 6)
+// totals usage events: a month's counter starts at zero.
+type noLedgerYet struct{}
+
+func (noLedgerYet) MonthToDate(context.Context, string, time.Time) (budget.Micros, error) {
+	return 0, nil
+}
+
+// ready is the readiness check: the resources answer and, with the control
+// plane on, the gateway has loaded its keys.
+func (s services) ready(res *resources) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if err := res.ready(ctx); err != nil {
+			return err
+		}
+		if s.keys != nil && !s.keys.Ready() {
+			return errKeysNotLoaded
+		}
+		return nil
+	}
 }
 
 // controllers builds the HTTP controllers over the services.
 func (s services) controllers(health *platform.Health, logger *slog.Logger) rest.Controllers {
 	controllers := rest.Controllers{
 		Health: rest.NewHealthController(health),
-		Chat:   rest.NewChatController(s.router, s.route, logger),
+		Chat:   rest.NewChatController(s.completions, logger),
 		Docs:   rest.NewDocsController(),
 	}
 	if s.admin != nil {
 		controllers.Admin = rest.NewAdminController(s.admin, s.adminAuth, time.Now, logger)
+		controllers.Keys = rest.NewKeyAuth(s.keys, time.Now)
+		controllers.Limits = rest.NewRateLimit(s.limiter, logger)
 	}
 	return controllers
 }
 
 // startBackground starts the work that runs beside the server (the outbox
-// relay) and returns a function that stops it and waits for it to finish.
-// The relay gets its own context, so it keeps relaying while requests
-// drain after ctx ends.
+// relay, the key sync and its change feed) and returns a function that
+// stops it and waits for it to finish. The work gets its own context, so
+// events are still relayed and keys still synced while requests drain
+// after ctx ends.
 func (s services) startBackground(ctx context.Context) (stop func()) {
 	if s.relay == nil {
 		return func() {}
 	}
-	relayCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	var wg sync.WaitGroup
-	wg.Go(func() { s.relay.Run(relayCtx) })
+	backgroundCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	changes := make(chan struct{}, 1)
+	var workers sync.WaitGroup
+	workers.Go(func() { s.relay.Run(backgroundCtx) })
+	workers.Go(func() { changefeed.Watch(backgroundCtx, s.tenancyFeed, changes, s.logger) })
+	workers.Go(func() { s.keySync.Run(backgroundCtx, changes) })
 	return func() {
+		// The last requests have finished: send their usage events first.
+		flushCtx, flushCancel := context.WithTimeout(backgroundCtx, usageFlushTimeout)
+		if err := s.usage.Flush(flushCtx); err != nil {
+			s.logger.Warn("usage events not all sent before shutdown", slog.Any("error", err))
+		}
+		flushCancel()
 		cancel()
-		wg.Wait()
+		workers.Wait()
 	}
 }
 
@@ -303,7 +407,7 @@ func newID() string {
 func newServer(cfg serverConfig, handler http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              ":" + strconv.Itoa(cfg.Port),
-		Handler:           handler,
+		Handler:           platform.RealIP(cfg.trustedProxies(), handler),
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 		IdleTimeout:       cfg.IdleTimeout,
 	}

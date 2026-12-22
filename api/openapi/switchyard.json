@@ -565,6 +565,11 @@
         },
         "/v1/chat/completions": {
             "post": {
+                "security": [
+                    {
+                        "TeamKey": []
+                    }
+                ],
                 "description": "The configured model chain answers; \"model\" is ignored.\nstream=true answers with ChatCompletionChunk events, ending in [DONE].",
                 "consumes": [
                     "application/json"
@@ -611,14 +616,32 @@
                             "$ref": "#/definitions/ErrorResponse"
                         }
                     },
+                    "401": {
+                        "description": "missing, unknown, revoked or expired API key",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
                     "413": {
                         "description": "body over 4 MiB",
                         "schema": {
                             "$ref": "#/definitions/ErrorResponse"
                         }
                     },
+                    "429": {
+                        "description": "the team's rate limit (see Retry-After) or monthly budget is used up",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
                     "502": {
                         "description": "every provider failed",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "keys not loaded yet, or the budget store is down with no recent spend known",
                         "schema": {
                             "$ref": "#/definitions/ErrorResponse"
                         }
@@ -908,7 +931,7 @@
                     }
                 },
                 "code": {
-                    "description": "invalid_request, request_too_large, unauthorized, too_many_attempts, not_found, conflict,\nupstream_unavailable, upstream_rejected, upstream_error or internal_error.",
+                    "description": "invalid_request, request_too_large, invalid_api_key, unauthorized, too_many_attempts,\nnot_found, conflict, not_ready, rate_limit_exceeded, budget_exceeded, budget_unavailable,\nupstream_unavailable, upstream_rejected, upstream_error\nor internal_error.",
                     "type": "string"
                 },
                 "message": {
@@ -1080,6 +1103,12 @@
     "securityDefinitions": {
         "AdminToken": {
             "description": "\"Bearer \" followed by the admin token.",
+            "type": "apiKey",
+            "name": "Authorization",
+            "in": "header"
+        },
+        "TeamKey": {
+            "description": "\"Bearer \" followed by a team API key (sk-sy-...), issued through the admin API.",
             "type": "apiKey",
             "name": "Authorization",
             "in": "header"

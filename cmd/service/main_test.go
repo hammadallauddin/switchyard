@@ -60,6 +60,10 @@ const (
 	testProfileLLMAddr = "127.0.0.1:18090"
 	// testProfileKafkaPort must match kafka.brokers in configuration-test.yaml.
 	testProfileKafkaPort = 19092
+	// testProfileValkeyPort must match valkey.addr in configuration-test.yaml.
+	testProfileValkeyPort = 16379
+	// testValkeyPassword is the Valkey password the service under test gets.
+	testValkeyPassword = "e2e-valkey-password" //nolint:gosec // a made-up password for the test container
 	// postgresImage must match deploy/compose.yaml.
 	postgresImage = "postgres:18-alpine"
 	// testAdminToken is the admin token the service under test gets.
@@ -68,7 +72,10 @@ const (
 	containerTimeout = 3 * time.Minute
 )
 
-var errRunStopped = errors.New("the service stopped before it was healthy")
+var (
+	errRunStopped       = errors.New("the service stopped before it was healthy")
+	errUnexpectedStatus = errors.New("unexpected status")
+)
 
 // Set once by TestMain, then only read.
 var (
@@ -79,6 +86,10 @@ var (
 	// check what the service wrote and published.
 	databaseURL string //nolint:gochecknoglobals // see above
 	kafkaBroker string //nolint:gochecknoglobals // see above
+	valkeyAddr  string //nolint:gochecknoglobals // see above
+	// teamKey is an active team API key on that service, for scenarios that
+	// call the gateway as a team.
+	teamKey string //nolint:gochecknoglobals // see above
 )
 
 func TestMain(m *testing.M) {
@@ -115,6 +126,10 @@ func runE2E(m *testing.M) int {
 	serviceURL = "http://127.0.0.1:" + testProfilePort
 	if err := waitHealthy(serviceURL, done); err != nil {
 		fmt.Fprintln(os.Stderr, "e2e: start the service:", err)
+		return 1
+	}
+	if teamKey, err = issueTeamKey(serviceURL); err != nil {
+		fmt.Fprintln(os.Stderr, "e2e: issue a team key:", err)
 		return 1
 	}
 
@@ -160,9 +175,19 @@ func startContainers() (func(), error) {
 		return nil, err
 	}
 	kafkaBroker = kafka.Broker
+	valkey, err := testutil.StartValkey(ctx, testProfileValkeyPort, testValkeyPassword)
+	if err != nil {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), containerTimeout)
+		defer stopCancel()
+		_ = kafka.Stop(stopCtx)
+		stop()
+		return nil, err
+	}
+	valkeyAddr = valkey.Addr
 	return func() {
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), containerTimeout)
 		defer stopCancel()
+		_ = valkey.Stop(stopCtx)
 		_ = kafka.Stop(stopCtx)
 		stop()
 	}, nil
@@ -175,9 +200,73 @@ func testEnv(name string) string {
 		return databaseURL
 	case "SWITCHYARD_ADMIN_TOKEN":
 		return testAdminToken
+	case "VALKEY_PASSWORD":
+		return testValkeyPassword
 	default:
 		return fakeKeys(name)
 	}
+}
+
+// issueTeamKey creates a team and a key through the admin API, and waits
+// until the gateway accepts the key (it learns of new keys through Kafka).
+func issueTeamKey(baseURL string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), waitFor)
+	defer cancel()
+	var team, key struct{ ID, Key string }
+	if err := adminPost(ctx, baseURL+"/admin/v1/teams",
+		`{"slug":"e2e-callers","name":"E2E callers","rps":1000,"burst":2000}`, &team); err != nil {
+		return "", err
+	}
+	if err := adminPost(ctx, baseURL+"/admin/v1/teams/"+team.ID+"/keys", `{"name":"e2e"}`, &key); err != nil {
+		return "", err
+	}
+	ticker := time.NewTicker(tick)
+	defer ticker.Stop()
+	for {
+		// An empty body is refused with 400 once the key is accepted, 401 before.
+		if status, err := post(ctx, baseURL+"/v1/chat/completions", "{}", "Bearer "+key.Key); err == nil &&
+			status == http.StatusBadRequest {
+			return key.Key, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("the gateway did not accept the new key: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+// adminPost sends body to the admin API and decodes the 201 answer into out.
+func adminPost(ctx context.Context, url, body string, out any) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Authorization", "Bearer "+testAdminToken)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusCreated {
+		return fmt.Errorf("POST %s: %w %d", url, errUnexpectedStatus, response.StatusCode)
+	}
+	return json.NewDecoder(response.Body).Decode(out)
+}
+
+// post sends body with the given Authorization and returns the status.
+func post(ctx context.Context, url, body, authorization string) (int, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	request.Header.Set("Authorization", authorization)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return 0, err
+	}
+	_ = response.Body.Close()
+	return response.StatusCode, nil
 }
 
 // waitHealthy polls baseURL/health until it answers 200, Run returns
@@ -264,7 +353,8 @@ func freePort(t *testing.T) string {
 func controlPlaneBlock(broker string) string {
 	return "controlplane:\n  enabled: true\n  admin_token_env: SWITCHYARD_ADMIN_TOKEN\n" +
 		"database:\n  dsn_env: DATABASE_URL\n  migrate: true\n" +
-		"kafka:\n  brokers: [" + broker + "]\n"
+		"kafka:\n  brokers: [" + broker + "]\n" +
+		"valkey:\n  addr: " + valkeyAddr + "\n  username: switchyard\n  password_env: VALKEY_PASSWORD\n"
 }
 
 // fakeKeys supplies a made-up value for every API key variable.
@@ -322,8 +412,24 @@ type reply struct {
 // returns the zero reply, so eventual checks can poll with it.
 func do(t *testing.T, method, url, body string) reply {
 	t.Helper()
+	return doAs(t, "", method, url, body)
+}
+
+// callGateway calls the gateway of the service TestMain started as the
+// team holding teamKey.
+func callGateway(t *testing.T, body string) reply {
+	t.Helper()
+	return doAs(t, teamKey, http.MethodPost, serviceURL+"/v1/chat/completions", body)
+}
+
+// doAs sends a request with key as the bearer token (none if empty).
+func doAs(t *testing.T, key, method, url, body string) reply {
+	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
 	require.NoError(t, err)
+	if key != "" {
+		request.Header.Set("Authorization", "Bearer "+key)
+	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		return reply{}
@@ -372,12 +478,14 @@ func TestE2E_ShippedConfigsAreValid(t *testing.T) {
 			content, err := os.ReadFile(shipped(profile))
 			require.NoError(t, err)
 			port := freePort(t)
-			// Only the addresses change: the port, and the broker of the e2e
-			// Kafka (the database comes from DATABASE_URL in testEnv).
+			// Only the addresses change: the port, the e2e Kafka broker and
+			// Valkey (the database comes from DATABASE_URL in testEnv).
 			portLine := regexp.MustCompile(`(?m)^(\s*port:).*$`)
 			config := portLine.ReplaceAllString(string(content), "${1} "+port)
 			brokersLine := regexp.MustCompile(`(?m)^(\s*brokers:).*$`)
 			config = brokersLine.ReplaceAllString(config, "${1} ["+kafkaBroker+"]")
+			addrLine := regexp.MustCompile(`(?m)^(\s*addr:).*$`) // valkey.addr
+			config = addrLine.ReplaceAllString(config, "${1} "+valkeyAddr)
 			startService(t, port, writeConfig(t, config), testEnv, io.Discard)
 		})
 	}
@@ -425,6 +533,7 @@ func TestE2E_RejectsBadConfig(t *testing.T) {
 		"bad delay":       {args: configFile("server:\n  shutdown_delay: -1s\n"), wantErr: "server.shutdown_delay"},
 		"no port":         {args: configFile("server:\n  drain_timeout: 1s\n"), wantErr: "server.port"},
 		"port too high":   {args: configFile("server:\n  port: 70000\n"), wantErr: "server.port"},
+		"bad proxy CIDR":  {args: configFile("server:\n  trusted_proxies: [edge]\n"), wantErr: "server.trusted_proxies"},
 		"no name":         {args: configFile("server:\n  port: 8080\n"), wantErr: "service.name"},
 		"no model chain":  {args: configFile("service:\n  name: x\nserver:\n  port: 8080\n"), wantErr: "model: "},
 		"bad level":       {args: configFile(valid + "log:\n  level: loud\n"), wantErr: "log.level"},

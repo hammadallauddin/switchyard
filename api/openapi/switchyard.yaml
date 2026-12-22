@@ -208,8 +208,10 @@ definitions:
         type: array
       code:
         description: |-
-          invalid_request, request_too_large, unauthorized, too_many_attempts, not_found, conflict,
-          upstream_unavailable, upstream_rejected, upstream_error or internal_error.
+          invalid_request, request_too_large, invalid_api_key, unauthorized, too_many_attempts,
+          not_found, conflict, not_ready, rate_limit_exceeded, budget_exceeded, budget_unavailable,
+          upstream_unavailable, upstream_rejected, upstream_error
+          or internal_error.
         type: string
       message:
         type: string
@@ -723,20 +725,42 @@ paths:
           description: invalid request
           schema:
             $ref: '#/definitions/ErrorResponse'
+        "401":
+          description: missing, unknown, revoked or expired API key
+          schema:
+            $ref: '#/definitions/ErrorResponse'
         "413":
           description: body over 4 MiB
+          schema:
+            $ref: '#/definitions/ErrorResponse'
+        "429":
+          description: the team's rate limit (see Retry-After) or monthly budget is
+            used up
           schema:
             $ref: '#/definitions/ErrorResponse'
         "502":
           description: every provider failed
           schema:
             $ref: '#/definitions/ErrorResponse'
+        "503":
+          description: keys not loaded yet, or the budget store is down with no recent
+            spend known
+          schema:
+            $ref: '#/definitions/ErrorResponse'
+      security:
+      - TeamKey: []
       summary: Create a chat completion
       tags:
       - chat
 securityDefinitions:
   AdminToken:
     description: '"Bearer " followed by the admin token.'
+    in: header
+    name: Authorization
+    type: apiKey
+  TeamKey:
+    description: '"Bearer " followed by a team API key (sk-sy-...), issued through
+      the admin API.'
     in: header
     name: Authorization
     type: apiKey

@@ -5,9 +5,12 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math"
+	"net/netip"
 	"time"
 
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
+	"github.com/hammadallauddin/switchyard/internal/domain/budget"
 	"github.com/hammadallauddin/switchyard/internal/domain/chat"
 	"github.com/hammadallauddin/switchyard/internal/domain/policy"
 	"github.com/hammadallauddin/switchyard/internal/platform"
@@ -40,6 +43,7 @@ const (
 )
 
 var (
+	errInvalidCIDR     = errors.New("is not a CIDR, like 10.0.0.0/8")
 	errInvalidPort     = errors.New("server.port must be between 1 and 65535")
 	errNegativeDrain   = errors.New("server.drain_timeout must not be negative")
 	errNegativeHeader  = errors.New("server.read_header_timeout must not be negative")
@@ -71,6 +75,7 @@ type config struct {
 	ControlPlane controlPlaneConfig `yaml:"controlplane"`
 	Database     databaseConfig     `yaml:"database"`
 	Kafka        kafkaConfig        `yaml:"kafka"`
+	Valkey       valkeyConfig       `yaml:"valkey"`
 }
 
 // controlPlaneConfig turns the control plane on and tunes its outbox relay.
@@ -85,6 +90,13 @@ type controlPlaneConfig struct {
 	OutboxInterval time.Duration `yaml:"outbox_interval"`
 	// OutboxBatchSize is the events relayed per transaction; zero uses 100.
 	OutboxBatchSize int `yaml:"outbox_batch_size"`
+	// KeysPollInterval is how often the gateway reloads its keys without a
+	// change event from Kafka; zero uses 30s.
+	KeysPollInterval time.Duration `yaml:"keys_poll_interval"`
+	// GatewayReplicas is how many replicas share each team's budget while
+	// Valkey is down: each may spend 1/GatewayReplicas of what was left.
+	// Zero uses 1.
+	GatewayReplicas int `yaml:"gateway_replicas"`
 }
 
 // databaseConfig is the PostgreSQL pool. The DSN, which holds the password,
@@ -101,6 +113,14 @@ type kafkaConfig struct {
 	Brokers         []string `yaml:"brokers"`
 	TopicPartitions int32    `yaml:"topic_partitions"` // zero uses defaultTopicPartitions
 	TopicReplicas   int16    `yaml:"topic_replicas"`   // zero uses defaultTopicReplicas
+}
+
+// valkeyConfig is where the gateway keeps its shared counters (rate limit
+// buckets). The password comes from the env var password_env names.
+type valkeyConfig struct {
+	Addr        string `yaml:"addr"`         // host:port
+	Username    string `yaml:"username"`     // ACL user; empty for the default user
+	PasswordVar string `yaml:"password_env"` // env var holding the password
 }
 
 // serviceConfig identifies the service in logs (and later metrics and traces).
@@ -120,6 +140,20 @@ type serverConfig struct {
 	IdleTimeout       time.Duration `yaml:"idle_timeout"`        // zero uses defaultIdleTimeout
 	ShutdownDelay     time.Duration `yaml:"shutdown_delay"`      // not ready, still serving, before the drain
 	DrainTimeout      time.Duration `yaml:"drain_timeout"`       // zero uses defaultDrainTimeout
+	// TrustedProxies are the CIDRs of proxies in front of the service (the
+	// nginx edge); from them, X-Real-IP names the client. Empty: none.
+	TrustedProxies []string `yaml:"trusted_proxies"`
+}
+
+// trustedProxies parses TrustedProxies; validate has checked them.
+func (s serverConfig) trustedProxies() []netip.Prefix {
+	prefixes := make([]netip.Prefix, 0, len(s.TrustedProxies))
+	for _, cidr := range s.TrustedProxies {
+		if prefix, err := netip.ParsePrefix(cidr); err == nil {
+			prefixes = append(prefixes, prefix.Masked())
+		}
+	}
+	return prefixes
 }
 
 // providerConfig is one provider instance. The key is read from the
@@ -156,6 +190,9 @@ type entryConfig struct {
 	Model           string `yaml:"model"`
 	MaxOutputTokens int    `yaml:"max_output_tokens"` // zero uses defaultMaxOutputTokens
 	Reasoning       string `yaml:"reasoning"`         // minimal, low, medium or high; empty: provider default
+	// The model's price in US dollars per million tokens; zero for a free tier.
+	InputUSDPer1M  float64 `yaml:"input_usd_per_1m"`
+	OutputUSDPer1M float64 `yaml:"output_usd_per_1m"`
 }
 
 // loadConfig reads the file named by -config, or the PROFILE's file.
@@ -241,8 +278,12 @@ func (c config) validateControlPlane() []error {
 		"controlplane.admin_token_env": c.ControlPlane.AdminTokenVar != "",
 		"database.dsn_env":             c.Database.DSNVar != "",
 		"kafka.brokers":                len(c.Kafka.Brokers) > 0,
+		"valkey.addr":                  c.Valkey.Addr != "",
+		"valkey.password_env":          c.Valkey.PasswordVar != "",
 	}
-	for _, name := range []string{"controlplane.admin_token_env", "database.dsn_env", "kafka.brokers"} {
+	for _, name := range []string{
+		"controlplane.admin_token_env", "database.dsn_env", "kafka.brokers", "valkey.addr", "valkey.password_env",
+	} {
 		if !required[name] {
 			errs = append(errs, fmt.Errorf("%s %w", name, errRequired))
 		}
@@ -283,9 +324,17 @@ func (c config) route() policy.Route {
 		route.Entries = append(route.Entries, policy.Entry{
 			Provider: entry.Provider, Model: entry.Model, MaxOutputTokens: entry.MaxOutputTokens,
 			Reasoning: chat.Reasoning(entry.Reasoning),
+			Price: budget.Price{
+				InputPer1M: usdToMicros(entry.InputUSDPer1M), OutputPer1M: usdToMicros(entry.OutputUSDPer1M),
+			},
 		})
 	}
 	return route
+}
+
+// usdToMicros converts a dollar amount from the config to micro-dollars.
+func usdToMicros(usd float64) budget.Micros {
+	return budget.Micros(math.Round(usd * budget.MicrosPerUSD))
 }
 
 // routerOptions returns the router defaults overridden by the routing block.
@@ -328,6 +377,11 @@ func (s serverConfig) validate() []error {
 	for _, setting := range negative {
 		if setting.value < 0 {
 			errs = append(errs, setting.err)
+		}
+	}
+	for _, cidr := range s.TrustedProxies {
+		if _, err := netip.ParsePrefix(cidr); err != nil {
+			errs = append(errs, fmt.Errorf("server.trusted_proxies %q: %w", cidr, errInvalidCIDR))
 		}
 	}
 	return errs

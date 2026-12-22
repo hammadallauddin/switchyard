@@ -7,6 +7,7 @@ import (
 
 	"github.com/hammadallauddin/switchyard/internal/app/provider"
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
+	"github.com/hammadallauddin/switchyard/internal/app/spending"
 )
 
 // Error codes the gateway returns, in OpenAI's error shape.
@@ -21,6 +22,11 @@ const (
 	codeTooManyAttempts     = "too_many_attempts"
 	codeNotFound            = "not_found"
 	codeConflict            = "conflict"
+	codeInvalidAPIKey       = "invalid_api_key"
+	codeNotReady            = "not_ready"
+	codeRateLimitExceeded   = "rate_limit_exceeded"
+	codeBudgetExceeded      = "budget_exceeded"
+	codeBudgetUnavailable   = "budget_unavailable"
 
 	typeInvalidRequest = "invalid_request_error"
 	typeUpstream       = "upstream_error"
@@ -36,8 +42,10 @@ type errorBody struct {
 type wireError struct {
 	Message string `json:"message"`
 	Type    string `enums:"invalid_request_error,upstream_error,server_error" json:"type"`
-	// invalid_request, request_too_large, unauthorized, too_many_attempts, not_found, conflict,
-	// upstream_unavailable, upstream_rejected, upstream_error or internal_error.
+	// invalid_request, request_too_large, invalid_api_key, unauthorized, too_many_attempts,
+	// not_found, conflict, not_ready, rate_limit_exceeded, budget_exceeded, budget_unavailable,
+	// upstream_unavailable, upstream_rejected, upstream_error
+	// or internal_error.
 	Code string `json:"code"`
 	// Every provider tried, when they all failed.
 	Attempts []wireAttempt `json:"attempts,omitempty"`
@@ -56,8 +64,18 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, errorBody{Error: wireError{Message: message, Type: errorType(status), Code: code}})
 }
 
-// writeRouteError answers a request whose route failed.
+// writeRouteError answers a request whose route failed, or was refused
+// before it started.
 func writeRouteError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, spending.ErrBudgetExceeded):
+		writeError(w, http.StatusTooManyRequests, codeBudgetExceeded, "the team's monthly budget is used up")
+		return
+	case errors.Is(err, spending.ErrBudgetUnavailable):
+		writeError(w, http.StatusServiceUnavailable, codeBudgetUnavailable,
+			"the budget store is unavailable; try again shortly")
+		return
+	}
 	if exhausted, ok := errors.AsType[*routing.ExhaustedError](err); ok {
 		writeJSON(w, http.StatusBadGateway, errorBody{Error: wireError{
 			Message:  "every provider for this model failed",

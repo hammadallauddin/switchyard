@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
+	"github.com/hammadallauddin/switchyard/internal/app/access"
 	"github.com/hammadallauddin/switchyard/internal/app/admin"
 	"github.com/hammadallauddin/switchyard/internal/domain/tenancy"
 	"github.com/hammadallauddin/switchyard/internal/platform"
@@ -129,6 +130,45 @@ func TestMigratePostgres_RunsOnlyNewMigrations(t *testing.T) {
 	require.NoError(t, pool.QueryRow(t.Context(),
 		"SELECT max(version_id) FROM migrations WHERE is_applied").Scan(&version))
 	assert.Equal(t, int64(1), version)
+}
+
+// TestMigratePostgres_ReplicasStartingTogether: replicas starting at once
+// on an empty database migrate it exactly once; the others wait on the
+// lock, then find nothing left to do.
+func TestMigratePostgres_ReplicasStartingTogether(t *testing.T) {
+	t.Parallel()
+	name := "empty_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	admin, err := pgxpool.New(t.Context(), templateDSN)
+	require.NoError(t, err)
+	defer admin.Close()
+	_, err = admin.Exec(t.Context(), "CREATE DATABASE "+name+" TEMPLATE template0")
+	require.NoError(t, err)
+	dsn := strings.Replace(templateDSN, "/template_switchyard?", "/"+name+"?", 1)
+
+	const replicas = 4
+	applied := make([]int, replicas)
+	errs := make([]error, replicas)
+	var started sync.WaitGroup
+	for i := range replicas {
+		started.Go(func() {
+			pool, err := pgxpool.New(t.Context(), dsn)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			defer pool.Close()
+			applied[i], errs[i] = platform.MigratePostgres(t.Context(), pool, database.Migrations())
+		})
+	}
+	started.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	total := 0
+	for _, n := range applied {
+		total += n
+	}
+	assert.Equal(t, 1, total, "the one migration ran once")
 }
 
 func TestOpenPostgres_UnreachableServer(t *testing.T) {
@@ -264,4 +304,35 @@ func TestRepository_ConcurrentUpdatesDoNotLoseWrites(t *testing.T) {
 	loaded, err := repo.Team(t.Context(), team.ID())
 	require.NoError(t, err)
 	assert.Equal(t, int64(1_000+writers), loaded.BudgetMicros(), "row locks serialise the updates")
+}
+
+func TestRepository_CredentialsAreOnlyActiveKeys(t *testing.T) {
+	t.Parallel()
+	repo := NewRepository(newPool(t))
+	ctx := t.Context()
+	active, archived := newTeam(t, "active"), newTeam(t, "archived")
+	require.NoError(t, repo.AddTeam(ctx, active, "admin"))
+	require.NoError(t, repo.AddTeam(ctx, archived, "admin"))
+
+	valid := newKey(t, active.ID(), time.Time{})
+	revoked := newKey(t, active.ID(), time.Time{})
+	ofArchived := newKey(t, archived.ID(), time.Time{})
+	expired := tenancy.RehydrateKey(tenancy.KeyState{ // expired by the database clock
+		ID: uuid.NewString(), TeamID: active.ID(), Name: "old", Hash: tenancy.HashKey("sk-sy-old"),
+		Prefix: "sk-sy-old", CreatedAt: time.Now().Add(-2 * time.Hour), ExpiresAt: time.Now().Add(-time.Hour),
+	})
+	for _, key := range []*tenancy.APIKey{valid, revoked, ofArchived, expired} {
+		require.NoError(t, repo.AddKey(ctx, key, "admin"))
+	}
+	_, err := repo.UpdateKey(ctx, revoked.ID(), "admin", func(key *tenancy.APIKey) error { return key.Revoke(testNow) })
+	require.NoError(t, err)
+	_, err = repo.UpdateTeam(ctx, archived.ID(), "admin", func(team *tenancy.Team) error { return team.Archive(testNow) })
+	require.NoError(t, err)
+
+	credentials, err := repo.Credentials(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []access.Credential{{
+		KeyID: valid.ID(), KeyHash: valid.Hash(),
+		Team: access.Team{ID: active.ID(), Slug: "active", Limits: tenancy.Limits{RPS: 20, Burst: 40}, BudgetMicros: 1_000},
+	}}, credentials)
 }

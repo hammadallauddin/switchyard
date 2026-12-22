@@ -193,3 +193,26 @@ func TestE2E_ReadyChecksTheDatabase(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, http.StatusOK, do(t, http.MethodGet, serviceURL+"/ready", "").code)
 }
+
+// TestE2E_GatewayAcceptsOnlyActiveKeys: a key issued through the admin API
+// opens the gateway to its team, and is refused soon after it is revoked
+// (the gateway learns of both from the tenancy events on Kafka).
+func TestE2E_GatewayAcceptsOnlyActiveKeys(t *testing.T) {
+	t.Parallel()
+	status, team := adminDo(t, http.MethodPost, "/admin/v1/teams",
+		`{"slug":"e2e-`+uuid.NewString()[:8]+`","name":"Gateway callers","rps":10,"burst":20}`)
+	require.Equal(t, http.StatusCreated, status, team)
+	status, issued := adminDo(t, http.MethodPost, "/admin/v1/teams/"+team["id"].(string)+"/keys", `{"name":"ci"}`)
+	require.Equal(t, http.StatusCreated, status, issued)
+	key := issued["key"].(string)
+
+	gateway := func() int { return doAs(t, key, http.MethodPost, serviceURL+"/v1/chat/completions", chatRequest).code }
+	assert.Eventually(t, func() bool { return gateway() == http.StatusOK }, time.Second, tick, "the new key works")
+	assert.Equal(t, http.StatusUnauthorized, do(t, http.MethodPost, serviceURL+"/v1/chat/completions", chatRequest).code,
+		"no key, no answer")
+
+	status, _ = adminDo(t, http.MethodPost, "/admin/v1/keys/"+issued["id"].(string)+"/revoke", "")
+	require.Equal(t, http.StatusOK, status)
+	assert.Eventually(t, func() bool { return gateway() == http.StatusUnauthorized }, time.Second, tick,
+		"the revoked key is refused")
+}

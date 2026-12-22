@@ -9,9 +9,9 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/hammadallauddin/switchyard/internal/app/completion"
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
-	"github.com/hammadallauddin/switchyard/internal/domain/chat"
-	"github.com/hammadallauddin/switchyard/internal/domain/policy"
+	"github.com/hammadallauddin/switchyard/internal/app/spending"
 	"github.com/hammadallauddin/switchyard/internal/infra/sse"
 )
 
@@ -25,27 +25,25 @@ const (
 	roleAssistant      = "assistant"
 )
 
-// completer sends a request along a route; routing.Router is one.
+// completer answers a chat call; completion.Service is one.
 type completer interface {
-	Chat(ctx context.Context, route policy.Route, request chat.Request) (routing.Result, error)
-	Stream(ctx context.Context, route policy.Route, request chat.Request) (routing.Stream, error)
+	Chat(ctx context.Context, call completion.Call) (routing.Result, error)
+	Stream(ctx context.Context, call completion.Call) (routing.Stream, error)
 }
 
 // ChatController handles the OpenAI-compatible chat endpoint: it decodes
-// the request, calls the router and writes the response. Every request
-// uses the one configured model chain; the model a client names is
-// ignored. The answer names the model that answered, and the
-// X-Switchyard-Provider header the provider instance.
+// the request, has the completion service answer it for the caller, and
+// writes the response. Every request uses the one configured model chain;
+// the model a client names is ignored. The answer names the model that
+// answered, and the X-Switchyard-Provider header the provider instance.
 type ChatController struct {
-	router completer
-	route  policy.Route
-	log    *slog.Logger
+	completions completer
+	log         *slog.Logger
 }
 
-// NewChatController returns the chat controller, sending every request
-// along route.
-func NewChatController(router completer, route policy.Route, log *slog.Logger) *ChatController {
-	return &ChatController{router: router, route: route, log: log}
+// NewChatController returns the chat controller over completions.
+func NewChatController(completions completer, log *slog.Logger) *ChatController {
+	return &ChatController{completions: completions, log: log}
 }
 
 // chatCompletions answers POST /v1/chat/completions, streamed or not.
@@ -61,9 +59,13 @@ func NewChatController(router completer, route policy.Route, log *slog.Logger) *
 //	@Success		200		{object}	completionResponse
 //	@Header			200		{string}	X-Switchyard-Provider	"provider that answered"
 //	@Header			200		{string}	X-Request-ID			"request ID"
-//	@Failure		400		{object}	errorBody				"invalid request"
-//	@Failure		413		{object}	errorBody				"body over 4 MiB"
-//	@Failure		502		{object}	errorBody				"every provider failed"
+//	@Security		TeamKey
+//	@Failure		400	{object}	errorBody	"invalid request"
+//	@Failure		401	{object}	errorBody	"missing, unknown, revoked or expired API key"
+//	@Failure		413	{object}	errorBody	"body over 4 MiB"
+//	@Failure		429	{object}	errorBody	"the team's rate limit (see Retry-After) or monthly budget is used up"
+//	@Failure		502	{object}	errorBody	"every provider failed"
+//	@Failure		503	{object}	errorBody	"keys not loaded yet, or the budget store is down with no recent spend known"
 //	@Router			/v1/chat/completions [post]
 func (c *ChatController) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	var body completionRequest
@@ -83,11 +85,15 @@ func (c *ChatController) chatCompletions(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, codeInvalidRequest, err.Error())
 		return
 	}
+	call := completion.Call{RequestID: r.Header.Get(headerRequestID), Request: request}
+	if caller, ok := CallerFrom(r.Context()); ok {
+		call.Caller = &caller
+	}
 	if body.Stream {
-		c.stream(w, r, request)
+		c.stream(w, r, call)
 		return
 	}
-	result, err := c.router.Chat(r.Context(), c.route, request)
+	result, err := c.completions.Chat(r.Context(), call)
 	if err != nil {
 		c.routeFailed(w, r, err)
 		return
@@ -108,13 +114,13 @@ func (c *ChatController) chatCompletions(w http.ResponseWriter, r *http.Request)
 
 // stream answers with server-sent events. Once the first chunk is sent the
 // provider is fixed; a later failure is sent as an error event.
-func (c *ChatController) stream(w http.ResponseWriter, r *http.Request, request chat.Request) {
+func (c *ChatController) stream(w http.ResponseWriter, r *http.Request, call completion.Call) {
 	events, err := sse.NewWriter(w)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, codeInternal, "streaming is not available")
 		return
 	}
-	stream, err := c.router.Stream(r.Context(), c.route, request)
+	stream, err := c.completions.Stream(r.Context(), call)
 	if err != nil {
 		w.Header().Del("Content-Type")
 		c.routeFailed(w, r, err)
@@ -160,7 +166,9 @@ func (c *ChatController) routeFailed(w http.ResponseWriter, r *http.Request, err
 	if r.Context().Err() != nil {
 		return // the client left; there is no one to answer
 	}
-	c.log.LogAttrs(r.Context(), slog.LevelWarn, "route failed", slog.Any("error", err))
+	if !errors.Is(err, spending.ErrBudgetExceeded) { // a team at its budget is not a failure
+		c.log.LogAttrs(r.Context(), slog.LevelWarn, "route failed", slog.Any("error", err))
+	}
 	writeRouteError(w, err)
 }
 

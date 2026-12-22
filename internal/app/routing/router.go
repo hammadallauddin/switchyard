@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/hammadallauddin/switchyard/internal/app/provider"
+	"github.com/hammadallauddin/switchyard/internal/domain/budget"
 	"github.com/hammadallauddin/switchyard/internal/domain/chat"
 	"github.com/hammadallauddin/switchyard/internal/domain/policy"
 )
@@ -308,9 +309,7 @@ func firstChunk(ctx context.Context, upstream <-chan chat.Chunk, timeout time.Du
 // reasoning; a smaller limit asked by the client is kept.
 func forEntry(request chat.Request, entry policy.Entry) chat.Request {
 	request.Model = entry.Model
-	if request.MaxTokens == 0 || request.MaxTokens > entry.MaxOutputTokens {
-		request.MaxTokens = entry.MaxOutputTokens
-	}
+	request.MaxTokens = budget.CapMaxTokens(request.MaxTokens, entry.MaxOutputTokens)
 	if entry.Reasoning != chat.ReasoningDefault {
 		request.Reasoning = entry.Reasoning
 	}

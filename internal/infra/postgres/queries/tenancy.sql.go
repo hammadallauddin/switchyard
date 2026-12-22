@@ -10,6 +10,68 @@ import (
 	"time"
 )
 
+const activeCredentials = `-- name: ActiveCredentials :many
+SELECT
+    api_keys.id AS key_id,
+    api_keys.key_hash,
+    api_keys.expires_at,
+    teams.id AS team_id,
+    teams.slug,
+    teams.rate_limit_rps,
+    teams.rate_limit_burst,
+    teams.budget_micros
+FROM api_keys
+JOIN teams ON teams.id = api_keys.team_id
+WHERE api_keys.revoked_at IS NULL
+  AND (api_keys.expires_at IS NULL OR api_keys.expires_at > now())
+  AND teams.archived_at IS NULL
+`
+
+type ActiveCredentialsRow struct {
+	KeyID          string
+	KeyHash        string
+	ExpiresAt      *time.Time
+	TeamID         string
+	Slug           string
+	RateLimitRps   int32
+	RateLimitBurst int32
+	BudgetMicros   int64
+}
+
+// Every key the gateway may accept, with its team: not revoked, not expired
+// (by the database clock; the snapshot checks again at request time), of a
+// team not archived. Read whole into the gateway's access
+// snapshot, so a sequential scan of api_keys is the right plan; teams are
+// joined by their primary key.
+func (q *Queries) ActiveCredentials(ctx context.Context) ([]ActiveCredentialsRow, error) {
+	rows, err := q.db.Query(ctx, activeCredentials)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ActiveCredentialsRow{}
+	for rows.Next() {
+		var i ActiveCredentialsRow
+		if err := rows.Scan(
+			&i.KeyID,
+			&i.KeyHash,
+			&i.ExpiresAt,
+			&i.TeamID,
+			&i.Slug,
+			&i.RateLimitRps,
+			&i.RateLimitBurst,
+			&i.BudgetMicros,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertAuditEvent = `-- name: InsertAuditEvent :exec
 INSERT INTO audit_events (actor, action, team_id, subject_id, occurred_at) VALUES ($1, $2, $3, $4, $5)
 `

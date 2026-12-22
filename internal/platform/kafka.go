@@ -36,6 +36,26 @@ func NewKafkaProducer(ctx context.Context, brokers []string, clientID string) (*
 	return client, nil
 }
 
+// NewKafkaConsumer connects a consumer of topic that starts at its end, with
+// no consumer group: every replica reads every record from now on, which
+// suits change signals that each replica must see. Close it when done.
+func NewKafkaConsumer(ctx context.Context, brokers []string, clientID, topic string) (*kgo.Client, error) {
+	client, err := kgo.NewClient(
+		kgo.SeedBrokers(brokers...),
+		kgo.ClientID(clientID),
+		kgo.ConsumeTopics(topic),
+		kgo.ConsumeResetOffset(kgo.NewOffset().AtEnd()),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create kafka consumer: %w", err)
+	}
+	if err := client.Ping(ctx); err != nil {
+		client.Close()
+		return nil, fmt.Errorf("ping kafka: %w", err)
+	}
+	return client, nil
+}
+
 // EnsureKafkaTopic creates topic unless it exists. Topics are created by the
 // service, not on first write, so their partitions and replicas are chosen.
 func EnsureKafkaTopic(ctx context.Context, client *kgo.Client, topic KafkaTopic) error {
