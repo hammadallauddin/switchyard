@@ -22,8 +22,8 @@ var tokenBucketSource string
 // loads it on first use.
 var tokenBucket = redis.NewScript(tokenBucketSource) //nolint:gochecknoglobals // a compiled constant
 
-// errBadReply means the script answered in an unexpected shape.
-var errBadReply = errors.New("unexpected reply from the token bucket script")
+// errBadReply means a script answered in an unexpected shape.
+var errBadReply = errors.New("unexpected reply from a Valkey script")
 
 // Limiter is a token bucket per team, in Valkey.
 type Limiter struct {
