@@ -85,7 +85,7 @@ func (f *fakeAdmin) key() (*tenancy.APIKey, string) {
 func newAdminHandler(t *testing.T, service adminService, logs *bytes.Buffer) http.Handler {
 	t.Helper()
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
-	auth, err := NewAdminAuth(platform.Secret(testAdminToken), &fakeAuditor{}, time.Now, logger)
+	auth, err := NewAdminAuth(platform.Secret(testAdminToken), 0, &fakeAuditor{}, time.Now, logger)
 	require.NoError(t, err)
 	return NewHandler(logger, Controllers{
 		Health: NewHealthController(platform.NewHealth(nil)),

@@ -18,10 +18,11 @@ import (
 const (
 	// minAdminTokenLength is the shortest admin token accepted at startup.
 	minAdminTokenLength = 32
-	// maxAuthFailures is how many bad tokens a client IP may send per
-	// authFailureWindow before it is locked out until the window ends.
-	maxAuthFailures   = 5
-	authFailureWindow = time.Minute
+	// defaultMaxAuthFailures is how many bad tokens a client IP may send per
+	// authFailureWindow before it is locked out until the window ends, when
+	// the caller sets no limit.
+	defaultMaxAuthFailures = 5
+	authFailureWindow      = time.Minute
 	// pruneFailuresOver is the number of tracked IPs above which expired
 	// windows are dropped, so the map cannot grow without bound.
 	pruneFailuresOver = 1024
@@ -38,15 +39,16 @@ type authAuditor interface {
 
 // AdminAuth guards the admin API: callers send "Authorization: Bearer
 // <admin token>". The token is compared in constant time. Every failure is
-// audited, and a client IP that fails maxAuthFailures times in a window is
+// audited, and a client IP that fails maxFailures times in a window is
 // answered 429 until the window ends, so the token cannot be guessed.
 type AdminAuth struct {
-	token  []byte
-	audit  authAuditor
-	now    func() time.Time
-	log    *slog.Logger
-	mu     sync.Mutex
-	failed map[string]failures // by client IP
+	token       []byte
+	maxFailures int
+	audit       authAuditor
+	now         func() time.Time
+	log         *slog.Logger
+	mu          sync.Mutex
+	failed      map[string]failures // by client IP
 }
 
 // failures counts one IP's bad tokens since the window started.
@@ -56,13 +58,20 @@ type failures struct {
 }
 
 // NewAdminAuth checks the token is strong enough and returns the guard.
+// maxFailures is the bad tokens an IP may send per minute; zero means 5.
 func NewAdminAuth(
-	token platform.Secret, audit authAuditor, now func() time.Time, log *slog.Logger,
+	token platform.Secret, maxFailures int, audit authAuditor, now func() time.Time, log *slog.Logger,
 ) (*AdminAuth, error) {
 	if len(token.Reveal()) < minAdminTokenLength {
 		return nil, ErrWeakAdminToken
 	}
-	return &AdminAuth{token: []byte(token.Reveal()), audit: audit, now: now, log: log, failed: map[string]failures{}}, nil
+	if maxFailures <= 0 {
+		maxFailures = defaultMaxAuthFailures
+	}
+	return &AdminAuth{
+		token: []byte(token.Reveal()), maxFailures: maxFailures,
+		audit: audit, now: now, log: log, failed: map[string]failures{},
+	}, nil
 }
 
 // guard lets a request through to next only with the admin token.
@@ -91,7 +100,7 @@ func (a *AdminAuth) lockedFor(clientAddr string, now time.Time) time.Duration {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	entry, ok := a.failed[clientAddr]
-	if !ok || entry.count < maxAuthFailures {
+	if !ok || entry.count < a.maxFailures {
 		return 0
 	}
 	return max(entry.since.Add(authFailureWindow).Sub(now), 0)

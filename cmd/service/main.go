@@ -1,7 +1,9 @@
 // Command service runs Switchyard, the LLM traffic control plane. It is
 // the project's one binary: the gateway, control plane and ledger plug
 // into it as they are built. Today it serves the OpenAI-compatible gateway
-// over the providers and model chain in its config, plus health checks.
+// over the providers and model chain in its config, health checks, and,
+// when controlplane.enabled is set, the admin API for teams and API keys,
+// backed by PostgreSQL, with domain events relayed to Kafka.
 //
 // This file is the composition root: it opens every resource the service
 // uses, injects them into the services, builds the HTTP server, and owns
@@ -10,6 +12,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"log/slog"
@@ -18,17 +21,26 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/twmb/franz-go/pkg/kgo"
+
+	"github.com/hammadallauddin/switchyard/internal/app/admin"
 	"github.com/hammadallauddin/switchyard/internal/app/provider"
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
 	"github.com/hammadallauddin/switchyard/internal/domain/policy"
+	"github.com/hammadallauddin/switchyard/internal/infra/outboxrelay"
+	"github.com/hammadallauddin/switchyard/internal/infra/postgres"
 	"github.com/hammadallauddin/switchyard/internal/infra/rest"
 	"github.com/hammadallauddin/switchyard/internal/integrations/anthropic"
 	"github.com/hammadallauddin/switchyard/internal/integrations/gemini"
 	"github.com/hammadallauddin/switchyard/internal/integrations/openaicompat"
 	"github.com/hammadallauddin/switchyard/internal/platform"
+	"github.com/hammadallauddin/switchyard/resources/database"
 )
 
 const (
@@ -56,7 +68,10 @@ func main() {
 //  2. Resources: every outside system the service talks to (openResources).
 //  3. Services, each given the resources it needs (newServices).
 //  4. The HTTP server: port and timeouts (newServer).
-//  5. Serve, then shut down gracefully (serve) and close the resources.
+//  5. Background work (the outbox relay) starts beside the server.
+//  6. Serve, then shut down gracefully (serve); stop the background work
+//     once requests have drained, so their events are still relayed; close
+//     the resources.
 //
 // There is no worker pool: net/http runs each request on its own goroutine.
 func Run(ctx context.Context, logOutput io.Writer, args []string, getenv func(string) string) error {
@@ -66,19 +81,26 @@ func Run(ctx context.Context, logOutput io.Writer, args []string, getenv func(st
 	}
 	logger := platform.NewLogger(logOutput, cfg.Service.Name, version(), cfg.Log.Level)
 
-	res, err := openResources(cfg, getenv)
+	res, err := openResources(ctx, cfg, logger, getenv)
 	if err != nil {
 		return err
 	}
 	defer res.close()
 
-	health := platform.NewHealth(nil)
-	svc := newServices(cfg, res)
+	svc, err := newServices(cfg, res, logger, getenv)
+	if err != nil {
+		return err
+	}
+	health := platform.NewHealth(res.ready)
 	server := newServer(cfg.Server, rest.NewHandler(logger, svc.controllers(health, logger)))
+	stopBackground := svc.startBackground(ctx)
 
 	logger.Info("listening", slog.Int("port", cfg.Server.Port), slog.String("config", cfg.source),
-		slog.Int("providers", len(res.providers)), slog.Any("model_chain", modelNames(svc.route)))
-	if err := serve(ctx, server, health, cfg.Server); err != nil {
+		slog.Int("providers", len(res.providers)), slog.Any("model_chain", modelNames(svc.route)),
+		slog.Bool("controlplane", cfg.ControlPlane.Enabled))
+	err = serve(ctx, server, health, cfg.Server)
+	stopBackground()
+	if err != nil {
 		return err
 	}
 	logger.Info("stopped cleanly")
@@ -86,29 +108,88 @@ func Run(ctx context.Context, logOutput io.Writer, args []string, getenv func(st
 }
 
 // resources holds the outside systems the service talks to. Each is opened
-// once, in openResources, and closed in close, in reverse order. Databases,
-// queues and buckets join here as later phases add them.
+// once, in openResources, and closed in close, in reverse order.
 type resources struct {
 	// providers are the LLM gateway's upstreams, by config name.
 	providers map[string]provider.Provider
 	// httpClient is shared by every provider, so connections are pooled.
 	// Timeouts are set per call, not here.
 	httpClient *http.Client
+	// pool is the PostgreSQL connection pool (control plane only; else nil).
+	pool *pgxpool.Pool
+	// kafka produces domain events (control plane only; else nil).
+	kafka *kgo.Client
 }
 
-// openResources opens every resource the config names.
-func openResources(cfg config, getenv func(string) string) (*resources, error) {
+// openResources opens every resource the config names; if one fails, the
+// ones already open are closed.
+func openResources(
+	ctx context.Context, cfg config, logger *slog.Logger, getenv func(string) string,
+) (*resources, error) {
 	res := &resources{httpClient: &http.Client{}}
 	providers, err := openProviders(cfg.Providers, res.httpClient, getenv)
 	if err != nil {
 		return nil, err
 	}
 	res.providers = providers
+	if cfg.ControlPlane.Enabled {
+		if err := res.openControlPlane(ctx, cfg, logger, getenv); err != nil {
+			res.close()
+			return nil, err
+		}
+	}
 	return res, nil
+}
+
+// openControlPlane opens the database (migrating it when configured) and
+// the Kafka producer, and makes sure the event topic exists.
+func (r *resources) openControlPlane(
+	ctx context.Context, cfg config, logger *slog.Logger, getenv func(string) string,
+) error {
+	dsn, err := platform.LoadSecret(getenv, cfg.Database.DSNVar)
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	if r.pool, err = platform.OpenPostgres(ctx, dsn, platform.PostgresPool{
+		MaxConns: cfg.Database.MaxConns, MinConns: cfg.Database.MinConns,
+	}); err != nil {
+		return err
+	}
+	if cfg.Database.Migrate {
+		applied, err := platform.MigratePostgres(ctx, r.pool, database.Migrations())
+		if err != nil {
+			return err
+		}
+		logger.Info("database migrated", slog.Int("applied", applied))
+	}
+	if r.kafka, err = platform.NewKafkaProducer(ctx, cfg.Kafka.Brokers, cfg.Service.Name); err != nil {
+		return err
+	}
+	return platform.EnsureKafkaTopic(ctx, r.kafka, platform.KafkaTopic{
+		Name: postgres.TenancyTopic, Partitions: cfg.Kafka.TopicPartitions, Replicas: cfg.Kafka.TopicReplicas,
+	})
+}
+
+// ready reports whether the service can do its work: with the control
+// plane on, the database must answer.
+func (r *resources) ready(ctx context.Context) error {
+	if r.pool == nil {
+		return nil
+	}
+	if err := r.pool.Ping(ctx); err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	return nil
 }
 
 // close releases the resources, in reverse order of opening.
 func (r *resources) close() {
+	if r.kafka != nil {
+		r.kafka.Close()
+	}
+	if r.pool != nil {
+		r.pool.Close()
+	}
 	r.httpClient.CloseIdleConnections()
 }
 
@@ -148,23 +229,72 @@ type services struct {
 	router *routing.Router
 	// route is the model chain every AI request takes.
 	route policy.Route
+	// admin, adminAuth and relay are the control plane; nil while it is off.
+	admin     *admin.Service
+	adminAuth *rest.AdminAuth
+	relay     *outboxrelay.Relay
 }
 
 // newServices builds the services, injecting the resources each one needs.
-func newServices(cfg config, res *resources) services {
-	return services{
+func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(string) string) (services, error) {
+	svc := services{
 		router: routing.New(res.providers, cfg.routerOptions()),
 		route:  cfg.route(),
 	}
+	if !cfg.ControlPlane.Enabled {
+		return svc, nil
+	}
+	token, err := platform.LoadSecret(getenv, cfg.ControlPlane.AdminTokenVar)
+	if err != nil {
+		return services{}, fmt.Errorf("controlplane: %w", err)
+	}
+	repository := postgres.NewRepository(res.pool)
+	if svc.adminAuth, err = rest.NewAdminAuth(
+		token, cfg.ControlPlane.AdminMaxFailures, repository, time.Now, logger,
+	); err != nil {
+		return services{}, fmt.Errorf("controlplane: %w", err)
+	}
+	svc.admin = admin.NewService(repository, repository, time.Now, newID, rand.Reader)
+	svc.relay = outboxrelay.New(postgres.NewOutbox(res.pool, time.Now), res.kafka, outboxrelay.Options{
+		Interval: cfg.ControlPlane.OutboxInterval, BatchSize: cfg.ControlPlane.OutboxBatchSize,
+	}, logger)
+	return svc, nil
 }
 
 // controllers builds the HTTP controllers over the services.
 func (s services) controllers(health *platform.Health, logger *slog.Logger) rest.Controllers {
-	return rest.Controllers{
+	controllers := rest.Controllers{
 		Health: rest.NewHealthController(health),
 		Chat:   rest.NewChatController(s.router, s.route, logger),
 		Docs:   rest.NewDocsController(),
 	}
+	if s.admin != nil {
+		controllers.Admin = rest.NewAdminController(s.admin, s.adminAuth, time.Now, logger)
+	}
+	return controllers
+}
+
+// startBackground starts the work that runs beside the server (the outbox
+// relay) and returns a function that stops it and waits for it to finish.
+// The relay gets its own context, so it keeps relaying while requests
+// drain after ctx ends.
+func (s services) startBackground(ctx context.Context) (stop func()) {
+	if s.relay == nil {
+		return func() {}
+	}
+	relayCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	var wg sync.WaitGroup
+	wg.Go(func() { s.relay.Run(relayCtx) })
+	return func() {
+		cancel()
+		wg.Wait()
+	}
+}
+
+// newID returns a UUIDv7: unique, and ordered by creation time, so new rows
+// land at the end of their primary-key index.
+func newID() string {
+	return uuid.Must(uuid.NewV7()).String()
 }
 
 // newServer builds the HTTP server from the server block. It sets no write

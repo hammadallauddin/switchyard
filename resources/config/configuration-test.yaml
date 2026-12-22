@@ -4,11 +4,13 @@
 # service (cmd/service).
 # Environment: the end-to-end tests (make test-e2e, and CI), which run the
 #   service in-process on the test machine against the in-process mock
-#   provider (internal/mock/llm) on port 18090.
+#   provider (internal/mock/llm) on port 18090, and PostgreSQL and Kafka in
+#   containers the e2e spec starts (Kafka on port 19092).
 # Selected by: the e2e spec, cmd/service/main_test.go, passes this file.
 # Other profiles: local (a developer machine, in Docker).
 #   prod comes later.
-# Secrets: none real; the e2e spec supplies fake keys for the variables below.
+# Secrets: none real; the e2e spec supplies fake keys for the variables below,
+#   DATABASE_URL for its Postgres container and a test SWITCHYARD_ADMIN_TOKEN.
 
 service:
   name: switchyard
@@ -53,3 +55,27 @@ model:
   chain:
     - { provider: gemini-primary, model: gemini-3.6-flash }
     - { provider: gemini-secondary, model: gemini-3.6-flash }
+
+# The control plane: teams, API keys and the admin API, with events relayed
+# to Kafka through the outbox.
+controlplane:
+  enabled: true
+  # Env var holding the admin token (32+ characters).
+  admin_token_env: SWITCHYARD_ADMIN_TOKEN
+  # Relay quickly, so event checks finish fast.
+  outbox_interval: 50ms
+  outbox_batch_size: 100
+
+database:
+  # Env var holding the PostgreSQL DSN (it contains the password).
+  dsn_env: DATABASE_URL
+  max_conns: 5
+  min_conns: 0
+  # Apply new migrations at startup.
+  migrate: true
+
+kafka:
+  brokers: [localhost:19092]
+  # One broker: one replica.
+  topic_partitions: 3
+  topic_replicas: 1

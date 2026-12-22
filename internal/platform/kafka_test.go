@@ -16,7 +16,7 @@ import (
 
 func TestKafka_ProduceToAnEnsuredTopic(t *testing.T) {
 	t.Parallel()
-	kafka, err := testutil.StartKafka(t.Context())
+	kafka, err := testutil.StartKafka(t.Context(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = kafka.Stop(context.WithoutCancel(t.Context())) })
 

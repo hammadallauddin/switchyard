@@ -22,7 +22,7 @@ INTEGRATION_PKGS = $(sort $(dir $(shell grep -rl --include='*_test.go' '^//go:bu
 ENV            ?= local
 TAVERN_VERSION ?= 4.0.2
 
-.PHONY: help all fmt tidy docs generate lint build docker run \
+.PHONY: help all fmt tidy docs generate lint build docker up down secrets \
 	test test-integration test-e2e test-acceptance acceptance-coverage cover clean
 
 # ---- Everyday ---------------------------------------------------------------
@@ -63,8 +63,21 @@ docker: ## Build the image; fail if it is over IMAGE_MAX_MB.
 	echo "image $(IMAGE): $$((size / 1000000)) MB (budget $(IMAGE_MAX_MB) MB)"; \
 	test $$size -le $$(($(IMAGE_MAX_MB) * 1000000))
 
-run: ## Run the image on :8080 with the local profile; keys come from .env.
-	docker run --rm --env-file .env -p 8080:8080 $(IMAGE)
+up: secrets ## Start the local stack (service, PostgreSQL, Kafka) on :8080; the Gemini key comes from .env.
+	docker compose -f deploy/compose.yaml up -d --build --wait
+
+down: ## Stop the local stack (data volumes are kept; add -v to docker compose to drop them).
+	docker compose -f deploy/compose.yaml down
+
+secrets: ## Create the local stack's secrets in deploy/secrets/ (git-ignored) if they are missing.
+	@mkdir -p deploy/secrets
+	@test -s deploy/secrets/postgres_password || \
+		(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' > deploy/secrets/postgres_password)
+	@test -s deploy/secrets/database_url || \
+		printf 'postgres://switchyard:%s@postgres:5432/switchyard?sslmode=disable' \
+		"$$(cat deploy/secrets/postgres_password)" > deploy/secrets/database_url
+	@test -s deploy/secrets/admin_token || \
+		(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' > deploy/secrets/admin_token)
 
 # ---- Tests ------------------------------------------------------------------
 
@@ -79,9 +92,10 @@ test-integration: ## Integration tests (needs Docker); coverage data in coverage
 test-e2e: ## End-to-end spec: the real service against the mock provider.
 	$(GO) test -tags=e2e -count=1 ./cmd/service/
 
-test-acceptance: ## YAML acceptance tests (pytest + Tavern, in Docker) against a running service: ENV=local; needs SWITCHYARD_ADMIN_TOKEN.
+test-acceptance: ## YAML acceptance tests (pytest + Tavern, in Docker) against a running service: ENV=local (the token comes from deploy/secrets).
 	MSYS_NO_PATHCONV=1 docker run --rm --add-host=host.docker.internal:host-gateway \
-		-e SWITCHYARD_ADMIN_TOKEN -e ACCEPTANCE_RUN_ID=$$(date +%s) \
+		-e SWITCHYARD_ADMIN_TOKEN="$${SWITCHYARD_ADMIN_TOKEN:-$$(cat deploy/secrets/admin_token 2>/dev/null)}" \
+		-e ACCEPTANCE_RUN_ID=$$(date +%s) \
 		-v "$(CURDIR)/tests/acceptance:/acceptance:ro" -w /acceptance python:3.13-slim sh -c \
 		'pip install -q --root-user-action=ignore tavern==$(TAVERN_VERSION) && \
 		pytest -p no:cacheprovider -v --tavern-global-cfg config/configuration-$(ENV).yaml'

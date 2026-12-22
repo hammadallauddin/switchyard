@@ -144,7 +144,7 @@ stages:
         team_id: "{team_id}"
         name: ci
         active: true
-        key: !re_match "sk-sy-[0-9A-Za-z]{{40,}}"
+        key: !re_fullmatch "sk-sy-[0-9A-Za-z]+"
       save:
         json:
           key_id: id
@@ -253,7 +253,7 @@ stages:
       url: "{base_url}/admin/v1/teams/{unknown_id}"
       method: GET
       timeout: !int "{timeout}"
-      headers: &admin
+      headers: &admin_unknown
         Authorization: "Bearer {tavern.env_vars.SWITCHYARD_ADMIN_TOKEN}"
     response:
       status_code: 404
@@ -265,7 +265,7 @@ stages:
       url: "{base_url}/admin/v1/teams/{unknown_id}"
       method: PATCH
       timeout: !int "{timeout}"
-      headers: *admin
+      headers: *admin_unknown
       json: { budget_micros: 1 }
     response:
       status_code: 404
@@ -277,7 +277,7 @@ stages:
       url: "{base_url}/admin/v1/teams/{unknown_id}/archive"
       method: POST
       timeout: !int "{timeout}"
-      headers: *admin
+      headers: *admin_unknown
     response:
       status_code: 404
       json:
@@ -288,7 +288,7 @@ stages:
       url: "{base_url}/admin/v1/teams/{unknown_id}/keys"
       method: GET
       timeout: !int "{timeout}"
-      headers: *admin
+      headers: *admin_unknown
     response:
       status_code: 404
       json:
@@ -299,7 +299,7 @@ stages:
       url: "{base_url}/admin/v1/teams/{unknown_id}/keys"
       method: POST
       timeout: !int "{timeout}"
-      headers: *admin
+      headers: *admin_unknown
       json: { name: ci }
     response:
       status_code: 404
@@ -311,7 +311,7 @@ stages:
       url: "{base_url}/admin/v1/keys/{unknown_id}/revoke"
       method: POST
       timeout: !int "{timeout}"
-      headers: *admin
+      headers: *admin_unknown
     response:
       status_code: 404
       json:

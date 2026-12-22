@@ -54,7 +54,8 @@ func (c *testClock) advance(d time.Duration) {
 
 func newTestAuth(t *testing.T, audit authAuditor, clock *testClock, logs *bytes.Buffer) *AdminAuth {
 	t.Helper()
-	auth, err := NewAdminAuth(platform.Secret(testAdminToken), audit, clock.Now, slog.New(slog.NewJSONHandler(logs, nil)))
+	logger := slog.New(slog.NewJSONHandler(logs, nil))
+	auth, err := NewAdminAuth(platform.Secret(testAdminToken), 0, audit, clock.Now, logger)
 	require.NoError(t, err)
 	return auth
 }
@@ -74,7 +75,7 @@ func callGuarded(t *testing.T, auth *AdminAuth, header string) *httptest.Respons
 
 func TestNewAdminAuth_WeakTokenRejected(t *testing.T) {
 	t.Parallel()
-	_, err := NewAdminAuth(platform.Secret("short"), &fakeAuditor{}, time.Now, slog.Default())
+	_, err := NewAdminAuth(platform.Secret("short"), 0, &fakeAuditor{}, time.Now, slog.Default())
 	require.ErrorIs(t, err, ErrWeakAdminToken)
 }
 
@@ -98,7 +99,7 @@ func TestAdminAuth_LocksOutAfterFiveFailures(t *testing.T) {
 	clock := &testClock{now: time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)}
 	auth := newTestAuth(t, &fakeAuditor{}, clock, &bytes.Buffer{})
 
-	for range maxAuthFailures {
+	for range defaultMaxAuthFailures {
 		require.Equal(t, http.StatusUnauthorized, callGuarded(t, auth, "Bearer wrong").Code)
 	}
 	clock.advance(20 * time.Second)
@@ -115,7 +116,7 @@ func TestAdminAuth_FailuresOutsideTheWindowDoNotAddUp(t *testing.T) {
 	t.Parallel()
 	clock := &testClock{now: time.Now()}
 	auth := newTestAuth(t, &fakeAuditor{}, clock, &bytes.Buffer{})
-	for range maxAuthFailures - 1 {
+	for range defaultMaxAuthFailures - 1 {
 		callGuarded(t, auth, "Bearer wrong")
 	}
 	clock.advance(authFailureWindow)
