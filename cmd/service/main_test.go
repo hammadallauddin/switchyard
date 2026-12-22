@@ -338,6 +338,8 @@ func TestE2E_RejectsBadConfig(t *testing.T) {
 		"unknown key":     {args: configFile(valid + "  listen: :80\n"), wantErr: "listen"},
 		"bad drain":       {args: configFile("server:\n  drain_timeout: -1s\n"), wantErr: "server.drain_timeout"},
 		"bad header wait": {args: configFile("server:\n  read_header_timeout: -1s\n"), wantErr: "server.read_header_timeout"},
+		"bad idle":        {args: configFile("server:\n  idle_timeout: -1s\n"), wantErr: "server.idle_timeout"},
+		"bad delay":       {args: configFile("server:\n  shutdown_delay: -1s\n"), wantErr: "server.shutdown_delay"},
 		"no port":         {args: configFile("server:\n  drain_timeout: 1s\n"), wantErr: "server.port"},
 		"port too high":   {args: configFile("server:\n  port: 70000\n"), wantErr: "server.port"},
 		"no name":         {args: configFile("server:\n  port: 8080\n"), wantErr: "service.name"},
@@ -377,4 +379,36 @@ func TestE2E_RejectsBadConfig(t *testing.T) {
 			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
+}
+
+// TestE2E_ShutdownTurnsReadinessOffBeforeStopping: after shutdown starts,
+// the service keeps serving for server.shutdown_delay with /ready at 503, so
+// load balancers stop sending traffic before connections are refused; then
+// Run returns nil.
+func TestE2E_ShutdownTurnsReadinessOffBeforeStopping(t *testing.T) {
+	t.Parallel()
+	port := freePort(t)
+	config := gatewayConfig(port, [2]string{"gemini-primary", "http://127.0.0.1:1"}) + "  shutdown_delay: 1s\n"
+	args := []string{"-config", writeConfig(t, config)}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- main.Run(ctx, io.Discard, args, fakeKeys) }()
+	baseURL := "http://127.0.0.1:" + port
+	require.NoError(t, waitHealthy(baseURL, done))
+	require.Equal(t, http.StatusOK, do(t, http.MethodGet, baseURL+"/ready", "").code)
+
+	cancel()
+	require.Eventually(t, func() bool {
+		return do(t, http.MethodGet, baseURL+"/ready", "").code == http.StatusServiceUnavailable
+	}, waitFor, tick, "/ready turns 503 once shutdown starts")
+	assert.Equal(t, http.StatusOK, do(t, http.MethodGet, baseURL+"/health", "").code, "still serving during the delay")
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(waitFor):
+		t.Fatal("Run did not stop after the shutdown delay")
+	}
+	assert.Equal(t, 0, do(t, http.MethodGet, baseURL+"/health", "").code, "connections are refused after shutdown")
 }

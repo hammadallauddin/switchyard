@@ -22,6 +22,11 @@ server:
   port: 18080
   # How long a client may take to send its request headers.
   read_header_timeout: 5s
+  # How long a keep-alive connection may stay idle before it is closed.
+  idle_timeout: 120s
+  # How long, after shutdown starts, /ready answers 503 while still serving.
+  # 0 here; the e2e spec tests a delay with its own config.
+  shutdown_delay: 0s
   # Short, so shutdown tests finish quickly.
   drain_timeout: 1s
 

@@ -19,6 +19,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/hammadallauddin/switchyard/internal/app/provider"
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
@@ -167,24 +168,42 @@ func (s services) controllers(health *platform.Health, logger *slog.Logger) rest
 }
 
 // newServer builds the HTTP server from the server block. It sets no write
-// timeout, so long streamed answers are not cut off.
+// timeout, so long streamed answers are not cut off; idle keep-alive
+// connections are closed after cfg.IdleTimeout.
 func newServer(cfg serverConfig, handler http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              ":" + strconv.Itoa(cfg.Port),
 		Handler:           handler,
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+		IdleTimeout:       cfg.IdleTimeout,
 	}
 }
 
-// serve runs server until ctx is done, then shuts down gracefully: /ready
-// turns 503 so load balancers stop sending traffic, new connections are
-// refused, and in-flight requests get cfg.DrainTimeout to finish.
+// serve runs server until ctx is done, then shuts down gracefully:
+//
+//  1. /ready turns 503, and the server keeps serving for cfg.ShutdownDelay,
+//     so load balancers see it and stop sending new traffic first.
+//  2. New connections are refused, and in-flight requests get
+//     cfg.DrainTimeout to finish; after that they are cancelled.
+//
+// ShutdownDelay plus DrainTimeout must fit in the platform's grace period
+// (30s on Kubernetes by default), with a margin.
 func serve(ctx context.Context, server *http.Server, health *platform.Health, cfg serverConfig) error {
+	serving, stopServing := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopServing()
 	go func() {
-		<-ctx.Done()
+		select {
+		case <-ctx.Done():
+		case <-serving.Done():
+			return // the server stopped by itself
+		}
 		health.SetNotReady()
+		delay := time.NewTimer(cfg.ShutdownDelay)
+		defer delay.Stop()
+		<-delay.C
+		stopServing()
 	}()
-	if err := platform.ListenAndServe(ctx, server, cfg.DrainTimeout); err != nil {
+	if err := platform.ListenAndServe(serving, server, cfg.DrainTimeout); err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
 	return nil
