@@ -85,6 +85,9 @@ type controlPlaneConfig struct {
 	OutboxInterval time.Duration `yaml:"outbox_interval"`
 	// OutboxBatchSize is the events relayed per transaction; zero uses 100.
 	OutboxBatchSize int `yaml:"outbox_batch_size"`
+	// KeysPollInterval is how often the gateway reloads its keys without a
+	// change event from Kafka; zero uses 30s.
+	KeysPollInterval time.Duration `yaml:"keys_poll_interval"`
 }
 
 // databaseConfig is the PostgreSQL pool. The DSN, which holds the password,

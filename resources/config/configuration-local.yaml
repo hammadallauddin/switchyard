@@ -66,6 +66,9 @@ controlplane:
   # Pause between outbox checks when it is empty, and events per transaction.
   outbox_interval: 1s
   outbox_batch_size: 100
+  # Reload the gateway's team keys at least this often; a change event from
+  # Kafka reloads them at once.
+  keys_poll_interval: 30s
   # Bad admin tokens a client IP may send per minute before it is locked
   # out (default 5). Raised here because the acceptance suite checks a 401
   # on every admin route; keep the default anywhere reachable by others.

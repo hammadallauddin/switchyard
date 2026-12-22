@@ -47,6 +47,7 @@ func TestAcceptance_CoversEveryDocumentedResponse(t *testing.T) {
 		"GET /ready 503":                "only while the service shuts down",
 		"POST /v1/chat/completions 413": "needs a body over 4 MiB, too big to write in YAML",
 		"POST /v1/chat/completions 502": "needs every provider in the model chain to fail",
+		"POST /v1/chat/completions 503": "only before the service has loaded its keys, at startup",
 	}
 	// Every admin route answers 429 once a client IP has sent five bad tokens
 	// in a minute; triggering it would lock the test runner out of the admin

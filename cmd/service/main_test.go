@@ -68,7 +68,10 @@ const (
 	containerTimeout = 3 * time.Minute
 )
 
-var errRunStopped = errors.New("the service stopped before it was healthy")
+var (
+	errRunStopped       = errors.New("the service stopped before it was healthy")
+	errUnexpectedStatus = errors.New("unexpected status")
+)
 
 // Set once by TestMain, then only read.
 var (
@@ -79,6 +82,9 @@ var (
 	// check what the service wrote and published.
 	databaseURL string //nolint:gochecknoglobals // see above
 	kafkaBroker string //nolint:gochecknoglobals // see above
+	// teamKey is an active team API key on that service, for scenarios that
+	// call the gateway as a team.
+	teamKey string //nolint:gochecknoglobals // see above
 )
 
 func TestMain(m *testing.M) {
@@ -115,6 +121,10 @@ func runE2E(m *testing.M) int {
 	serviceURL = "http://127.0.0.1:" + testProfilePort
 	if err := waitHealthy(serviceURL, done); err != nil {
 		fmt.Fprintln(os.Stderr, "e2e: start the service:", err)
+		return 1
+	}
+	if teamKey, err = issueTeamKey(serviceURL); err != nil {
+		fmt.Fprintln(os.Stderr, "e2e: issue a team key:", err)
 		return 1
 	}
 
@@ -178,6 +188,68 @@ func testEnv(name string) string {
 	default:
 		return fakeKeys(name)
 	}
+}
+
+// issueTeamKey creates a team and a key through the admin API, and waits
+// until the gateway accepts the key (it learns of new keys through Kafka).
+func issueTeamKey(baseURL string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), waitFor)
+	defer cancel()
+	var team, key struct{ ID, Key string }
+	if err := adminPost(ctx, baseURL+"/admin/v1/teams",
+		`{"slug":"e2e-callers","name":"E2E callers","rps":1000,"burst":2000}`, &team); err != nil {
+		return "", err
+	}
+	if err := adminPost(ctx, baseURL+"/admin/v1/teams/"+team.ID+"/keys", `{"name":"e2e"}`, &key); err != nil {
+		return "", err
+	}
+	ticker := time.NewTicker(tick)
+	defer ticker.Stop()
+	for {
+		// An empty body is refused with 400 once the key is accepted, 401 before.
+		if status, err := post(ctx, baseURL+"/v1/chat/completions", "{}", "Bearer "+key.Key); err == nil &&
+			status == http.StatusBadRequest {
+			return key.Key, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("the gateway did not accept the new key: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+// adminPost sends body to the admin API and decodes the 201 answer into out.
+func adminPost(ctx context.Context, url, body string, out any) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Authorization", "Bearer "+testAdminToken)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusCreated {
+		return fmt.Errorf("POST %s: %w %d", url, errUnexpectedStatus, response.StatusCode)
+	}
+	return json.NewDecoder(response.Body).Decode(out)
+}
+
+// post sends body with the given Authorization and returns the status.
+func post(ctx context.Context, url, body, authorization string) (int, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	request.Header.Set("Authorization", authorization)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return 0, err
+	}
+	_ = response.Body.Close()
+	return response.StatusCode, nil
 }
 
 // waitHealthy polls baseURL/health until it answers 200, Run returns
@@ -322,8 +394,24 @@ type reply struct {
 // returns the zero reply, so eventual checks can poll with it.
 func do(t *testing.T, method, url, body string) reply {
 	t.Helper()
+	return doAs(t, "", method, url, body)
+}
+
+// callGateway calls the gateway of the service TestMain started as the
+// team holding teamKey.
+func callGateway(t *testing.T, body string) reply {
+	t.Helper()
+	return doAs(t, teamKey, http.MethodPost, serviceURL+"/v1/chat/completions", body)
+}
+
+// doAs sends a request with key as the bearer token (none if empty).
+func doAs(t *testing.T, key, method, url, body string) reply {
+	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
 	require.NoError(t, err)
+	if key != "" {
+		request.Header.Set("Authorization", "Bearer "+key)
+	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		return reply{}

@@ -65,6 +65,9 @@ controlplane:
   # Relay quickly, so event checks finish fast.
   outbox_interval: 50ms
   outbox_batch_size: 100
+  # Reload the gateway's team keys at least this often; a change event from
+  # Kafka reloads them at once.
+  keys_poll_interval: 1s
 
 database:
   # Env var holding the PostgreSQL DSN (it contains the password).

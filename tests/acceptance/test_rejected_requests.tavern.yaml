@@ -1,27 +1,100 @@
 # Requests the gateway cannot honour get a 400 naming the problem, without
 # calling a provider.
+# The caller is a team with its own key, made through the admin API first.
 ---
 test_name: Unsupported requests are refused with a 400
 
 includes:
   - !include config/common.yaml
 
-marks:
-  - parametrize:
-      key: body
-      vals:
-        - { tools: [{ type: function }], messages: [{ role: user, content: hi }] }
-        - { n: 2, messages: [{ role: user, content: hi }] }
-        - { messages: [] }
-        - { messages: [{ role: tool, content: hi }] }
-
 stages:
-  - name: POST /v1/chat/completions is refused
+  - name: the operator creates the calling team
+    request:
+      url: "{base_url}/admin/v1/teams"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: &admin
+        Authorization: "Bearer {tavern.env_vars.SWITCHYARD_ADMIN_TOKEN}"
+      json:
+        slug: "acc-rejected-{tavern.env_vars.ACCEPTANCE_RUN_ID}"
+        name: Acceptance rejected requests
+        rps: 20
+        burst: 40
+        budget_micros: 300000000
+    response:
+      status_code: 201
+      save:
+        json:
+          team_id: id
+
+  - name: the operator issues the team a key
+    request:
+      url: "{base_url}/admin/v1/teams/{team_id}/keys"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *admin
+      json: { name: acceptance }
+    response:
+      status_code: 201
+      save:
+        json:
+          team_key: key
+
+  - name: POST /v1/chat/completions is refused (tools are not supported)
+    max_retries: 10 # a new key reaches the gateway within about a second
+    delay_after: 0.2
     request:
       url: "{base_url}/v1/chat/completions"
       method: POST
       timeout: !int "{timeout}"
-      json: !force_format_include "{body}"
+      headers: &caller
+        Authorization: "Bearer {team_key}"
+      json: { tools: [{ type: function }], messages: [{ role: user, content: hi }] }
+    response:
+      status_code: 400
+      json:
+        error:
+          type: invalid_request_error
+          code: invalid_request
+          message: !anystr
+
+  - name: POST /v1/chat/completions is refused (n above 1 is not supported)
+    request:
+      url: "{base_url}/v1/chat/completions"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *caller
+      json: { n: 2, messages: [{ role: user, content: hi }] }
+    response:
+      status_code: 400
+      json:
+        error:
+          type: invalid_request_error
+          code: invalid_request
+          message: !anystr
+
+  - name: POST /v1/chat/completions is refused (messages must not be empty)
+    request:
+      url: "{base_url}/v1/chat/completions"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *caller
+      json: { messages: [] }
+    response:
+      status_code: 400
+      json:
+        error:
+          type: invalid_request_error
+          code: invalid_request
+          message: !anystr
+
+  - name: POST /v1/chat/completions is refused (the tool role is not supported)
+    request:
+      url: "{base_url}/v1/chat/completions"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *caller
+      json: { messages: [{ role: tool, content: hi }] }
     response:
       status_code: 400
       json:

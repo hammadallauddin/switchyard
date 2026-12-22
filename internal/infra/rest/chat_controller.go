@@ -61,9 +61,12 @@ func NewChatController(router completer, route policy.Route, log *slog.Logger) *
 //	@Success		200		{object}	completionResponse
 //	@Header			200		{string}	X-Switchyard-Provider	"provider that answered"
 //	@Header			200		{string}	X-Request-ID			"request ID"
-//	@Failure		400		{object}	errorBody				"invalid request"
-//	@Failure		413		{object}	errorBody				"body over 4 MiB"
-//	@Failure		502		{object}	errorBody				"every provider failed"
+//	@Security		TeamKey
+//	@Failure		400	{object}	errorBody	"invalid request"
+//	@Failure		401	{object}	errorBody	"missing, unknown, revoked or expired API key"
+//	@Failure		413	{object}	errorBody	"body over 4 MiB"
+//	@Failure		502	{object}	errorBody	"every provider failed"
+//	@Failure		503	{object}	errorBody	"the gateway has not loaded its keys yet"
 //	@Router			/v1/chat/completions [post]
 func (c *ChatController) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	var body completionRequest

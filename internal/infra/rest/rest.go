@@ -4,6 +4,11 @@
 //	@license.name	Apache-2.0
 //	@BasePath		/
 
+//	@securityDefinitions.apikey	TeamKey
+//	@in							header
+//	@name						Authorization
+//	@description				"Bearer " followed by a team API key (sk-sy-...), issued through the admin API.
+
 //	@securityDefinitions.apikey	AdminToken
 //	@in							header
 //	@name						Authorization
@@ -38,6 +43,7 @@ type Controllers struct {
 	Chat   *ChatController
 	Docs   *DocsController
 	Admin  *AdminController // nil when the control plane is off: its routes are left out
+	Keys   *KeyAuth         // nil when the control plane is off: the gateway is open
 }
 
 // route is one endpoint: a method and path, and the controller function
@@ -70,7 +76,7 @@ func routes(c Controllers) []route { //nolint:varnamelen // c is read once per l
 	table := []route{
 		{Method: http.MethodGet, Path: "/health", Handler: c.Health.live, Quiet: true},
 		{Method: http.MethodGet, Path: "/ready", Handler: c.Health.ready, Quiet: true},
-		{Method: http.MethodPost, Path: "/v1/chat/completions", Handler: c.Chat.chatCompletions},
+		{Method: http.MethodPost, Path: "/v1/chat/completions", Handler: c.withKey(c.Chat.chatCompletions)},
 		{Method: http.MethodGet, Path: "/openapi.yaml", Handler: c.Docs.spec},
 		{Method: http.MethodGet, Path: "/docs", Handler: c.Docs.swaggerUI},
 	}
@@ -92,6 +98,14 @@ func routes(c Controllers) []route { //nolint:varnamelen // c is read once per l
 
 // withRequestID gives every request an X-Request-ID, echoed in the
 // response: the client's own if it looks sane, otherwise a new one.
+// withKey guards a gateway handler with the team key, when keys are on.
+func (c Controllers) withKey(handler http.HandlerFunc) http.HandlerFunc {
+	if c.Keys == nil {
+		return handler
+	}
+	return c.Keys.guard(handler)
+}
+
 func withRequestID(next http.Handler) http.Handler {
 	saneID := regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
