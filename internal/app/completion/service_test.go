@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/hammadallauddin/switchyard/internal/app/access"
+	"github.com/hammadallauddin/switchyard/internal/app/provider"
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
 	"github.com/hammadallauddin/switchyard/internal/app/spending"
 	"github.com/hammadallauddin/switchyard/internal/domain/budget"
@@ -24,6 +25,9 @@ import (
 const waitFor = 2 * time.Second
 
 var errUpstream = errors.New("upstream down")
+
+// eventID names every usage event the tests publish.
+func eventID() string { return "event-1" }
 
 // A route of two entries; the second is pricier, so it sets the estimate.
 func testRoute() policy.Route {
@@ -114,7 +118,7 @@ func (s spentSoFar) MonthToDate(context.Context, string, time.Time) (budget.Micr
 }
 
 func newService(router *fakeRouter, books *ledger) *Service {
-	return New(router, testRoute(), books.tracker(), books, time.Now)
+	return New(router, testRoute(), books.tracker(), books, time.Now, eventID)
 }
 
 func TestChat_ReservesTheCostliestEntryAndCommitsTheActualCostOnce(t *testing.T) {
@@ -132,6 +136,7 @@ func TestChat_ReservesTheCostliestEntryAndCommitsTheActualCostOnce(t *testing.T)
 	assert.Equal(t, []budget.Micros{10 + 20*2}, committed, "flash answered: its price, the real tokens")
 	require.Len(t, events, 1)
 	event := events[0]
+	assert.Equal(t, "event-1", event.ID)
 	assert.Equal(t, "req-1", event.RequestID)
 	assert.Equal(t, "team-1", event.TeamID)
 	assert.Equal(t, "key-1", event.KeyID)
@@ -167,14 +172,47 @@ func TestChat_ReleasesOnUpstreamFailure(t *testing.T) {
 	assert.Zero(t, events[0].Cost)
 }
 
+func TestChat_RecordsTheStatusAFailureGivesTheClient(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		cancelled bool // the client went away before the route ended
+		err       error
+		want      int
+	}{
+		{"every entry failed", false, &routing.ExhaustedError{Attempts: []routing.Attempt{{}}}, 502},
+		{"the provider refused", false, &provider.Error{Provider: "primary", Status: 400}, 502},
+		{"the client went away", true, context.Canceled, 499},
+		{"anything else", false, errUpstream, 500},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			if tt.cancelled {
+				cancel()
+			}
+			defer cancel()
+			books := &ledger{}
+			_, err := newService(&fakeRouter{err: tt.err}, books).Chat(ctx, testCall())
+			require.ErrorIs(t, err, tt.err)
+			_, events := books.snapshot()
+			require.Len(t, events, 1)
+			assert.Equal(t, tt.want, events[0].Status)
+			assert.Zero(t, events[0].FallbackCount, "one attempt, no fallback")
+		})
+	}
+}
+
 func TestChat_WithoutACallerJustRoutes(t *testing.T) {
 	t.Parallel()
 	router := &fakeRouter{result: routing.Result{Provider: "primary"}}
-	result, err := New(router, testRoute(), nil, nil, time.Now).Chat(t.Context(), Call{Request: testCall().Request})
+	service := New(router, testRoute(), nil, nil, time.Now, eventID)
+	result, err := service.Chat(t.Context(), Call{Request: testCall().Request})
 	require.NoError(t, err)
 	assert.Equal(t, "primary", result.Provider)
 
-	_, err = New(&fakeRouter{err: errUpstream}, testRoute(), nil, nil, time.Now).Stream(t.Context(), Call{})
+	_, err = New(&fakeRouter{err: errUpstream}, testRoute(), nil, nil, time.Now, eventID).Stream(t.Context(), Call{})
 	require.ErrorIs(t, err, errUpstream)
 }
 

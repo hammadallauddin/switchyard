@@ -16,12 +16,13 @@
 
 | Built | Not built yet |
 |---|---|
-| `internal/platform`: config loading, secrets that never print, structured logging with redaction, health checks, graceful HTTP shutdown | Ledger, console |
-| Provider layer: a provider-neutral chat model, a provider factory, and Gemini, OpenAI-compatible and Anthropic adapters, each answering whole or streamed | The ledger (month-to-date spend from usage events; budgets start each month at zero until then) |
+| `internal/platform`: config loading, secrets that never print, structured logging with redaction, health checks, graceful HTTP shutdown | Console |
+| Provider layer: a provider-neutral chat model, a provider factory, and Gemini, OpenAI-compatible and Anthropic adapters, each answering whole or streamed | |
 | The gateway: OpenAI-compatible `/v1/chat/completions` (whole or streamed) over one model chain, with retries, backoff, fallback and circuit breakers; Swagger docs generated from code | Observability stack, load and chaos tests |
 | The control plane: an admin API (`/admin/v1`, bearer token, lockout and audit) for teams, their limits and budgets, and API keys (stored as hashes), in PostgreSQL; domain events relayed to Kafka through an outbox | |
 | Gateway policy: team API keys (an in-memory snapshot reloaded on change events), per-team rate limits and monthly budgets shared through Valkey, with a degraded mode when Valkey is down, and a usage event per call on Kafka | |
-| A local Docker Compose stack: two service replicas behind an nginx edge, PostgreSQL, Kafka, Valkey | |
+| The ledger: every usage event read from Kafka into PostgreSQL (once each, by event ID), daily spend totals per team and model, spend reports on the admin API, budgets reseeded from it, raw events kept 90 days | |
+| A local Docker Compose stack: two service replicas behind an nginx edge, PostgreSQL, Kafka, Valkey; backup and restore scripts | |
 | The service binary (`cmd/service`): one config file per profile, a mock LLM provider with fault injection, e2e and YAML acceptance tests, a 17 MB image | |
 | CI: lint, unit and e2e tests, SonarQube quality gate (≥ 80% coverage), image, secret, dependency and code security scans | |
 
@@ -145,8 +146,32 @@ A new key works within about a second, once each replica has reloaded its key sn
 3. **Budget**: the most the call can cost (the costliest chain entry at its output limit) is reserved against the team's month in Valkey (429 `budget_exceeded`). If Valkey is down, each replica may spend its share of what was left (503 `budget_unavailable` when nothing is known).
 4. **Route**: the model chain, with retries, fallback and circuit breakers.
 5. **Settle**: the reservation becomes the real cost of the entry that answered (a stream when it ends; a broken stream is charged for what was delivered), and a usage event goes to Kafka topic `switchyard.usage.v1` (schema in `resources/schemas/usage-event.v1.json`).
+6. **Ledger**: the replicas, as the Kafka consumer group `switchyard-ledger`, store each event in PostgreSQL (a redelivered event, known by its `event_id`, is ignored) and add it to the team's daily totals. If a team's month counter is missing from Valkey, the next call seeds it from the ledger.
 
 Prices are per chain entry in the config (`input_usd_per_1m`, `output_usd_per_1m`; zero for a free tier).
+
+### Spend reports
+
+The admin API reads the ledger (it records a call a moment after it ends):
+
+```sh
+curl "localhost:8080/admin/v1/spend/month-to-date?team=$TEAM" -H "$ADMIN"                  # this month, or &month=2026-12
+curl "localhost:8080/admin/v1/reports/spend?from=2026-12-01&to=2026-12-31&group_by=model" -H "$ADMIN"  # or team, day
+curl localhost:8080/admin/v1/keys/last-used -H "$ADMIN"
+```
+
+Raw usage events are kept for `ledger.retention.keep` (90 days) and deleted daily, one replica at a time; the daily totals are kept for good.
+
+### Backup and restore
+
+```sh
+scripts/ops/backup.sh                                       # backups/switchyard-<UTC>.dump (pg_dump custom format)
+docker compose -f deploy/compose.yaml stop switchyard       # no writes during the restore
+scripts/ops/restore.sh backups/switchyard-20261222T141054Z.dump
+docker compose -f deploy/compose.yaml start switchyard
+```
+
+The restore replaces the database's contents in one transaction. Checked by hand on the local stack (2026-12-22): a team created after the backup was gone after the restore, and the teams, keys and ledger rows in the backup were back.
 
 The API docs are at <http://localhost:8080/docs> (Swagger UI). They are generated from the comments on the handlers: `make docs` writes `api/openapi/switchyard.yaml` and `.json`.
 
@@ -191,20 +216,21 @@ internal/domain/chat/            provider-neutral chat request, response, stream
 internal/domain/policy/          the model chain (route), its prices and rules
 internal/domain/budget/          money (micro-dollars), prices, cost and estimates
 internal/domain/tenancy/         teams, API keys, limits and their events
-internal/domain/usage/           the usage event of one gateway call
+internal/domain/usage/           the usage event of one gateway call, and the report vocabulary (periods, groupings)
 internal/app/routing/            the router: retries, backoff, fallback, circuit breakers
 internal/app/provider/           the Provider port, its error classification and the provider factory
 internal/app/access/             the gateway's key snapshot and the syncer that reloads it
 internal/app/admin/              the control plane's use cases: teams, limits, budgets, keys
 internal/app/completion/         a chat call within the team's budget, settled and recorded
 internal/app/spending/           budget reservations, with the degraded mode
+internal/app/retention/          deletes the ledger's old raw usage events on a schedule
 internal/infra/rest/             the HTTP edge: the route table in rest.go, one controller per area
 internal/infra/sse/              server-sent events: reader for provider streams, writer for clients
-internal/infra/postgres/         the repository (sqlc), the outbox and its events
+internal/infra/postgres/         the repository (sqlc), the outbox and its events, the ledger store
 internal/infra/outboxrelay/      relays outbox rows to Kafka
 internal/infra/changefeed/       turns tenancy events on Kafka into key reloads
 internal/infra/valkey/           rate-limit and spend counters (Lua scripts)
-internal/infra/usagefeed/        publishes usage events to Kafka
+internal/infra/usagefeed/        publishes usage events to Kafka, and reads them into the ledger
 internal/integrations/anthropic/ Anthropic Messages adapter
 internal/integrations/gemini/    Google Gemini adapter
 internal/integrations/openaicompat/  OpenAI and OpenAI-compatible adapter
@@ -214,6 +240,7 @@ resources/config/                one config file per profile: configuration-<pro
 resources/database/              migrations and sqlc queries
 resources/schemas/               JSON Schemas of the Kafka events
 deploy/                          Docker Compose, the nginx edge config
+scripts/ops/                     database backup and restore
 tests/acceptance/                YAML acceptance tests and their per-environment configs
 docs/adding-code.md              recipes: adding an endpoint, a domain concept, a provider, a table
 Dockerfile                       the Switchyard image (build, tests, run stages; about 17 MB)

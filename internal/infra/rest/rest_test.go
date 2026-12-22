@@ -2,6 +2,7 @@ package rest_test
 
 import (
 	"bytes"
+	"crypto/rand"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -20,7 +21,7 @@ func newHandler(logs *bytes.Buffer, router *fakeRouter) http.Handler {
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	return rest.NewHandler(logger, rest.Controllers{
 		Health: rest.NewHealthController(platform.NewHealth(nil)),
-		Chat:   rest.NewChatController(completion.New(router, testRoute(), nil, nil, time.Now), logger),
+		Chat:   rest.NewChatController(completion.New(router, testRoute(), nil, nil, time.Now, rand.Text), logger),
 		Docs:   rest.NewDocsController(),
 	})
 }

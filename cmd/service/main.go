@@ -1,10 +1,11 @@
 // Command service runs Switchyard, the LLM traffic control plane. It is
-// the project's one binary: the gateway, control plane and ledger plug
-// into it as they are built. Today it serves the OpenAI-compatible gateway
-// over the providers and model chain in its config, health checks, and,
-// when controlplane.enabled is set, the admin API for teams and API keys,
-// backed by PostgreSQL, with domain events relayed to Kafka; the gateway
-// then accepts only active team keys.
+// the project's one binary. It serves the OpenAI-compatible gateway over
+// the providers and model chain in its config, and health checks. When
+// controlplane.enabled is set it also runs the control plane (the admin
+// API for teams and API keys, backed by PostgreSQL, with domain events
+// relayed to Kafka; the gateway then accepts only active team keys, within
+// their rate limits and budgets) and the ledger, which records every call's
+// usage event from Kafka.
 //
 // This file is the composition root: it opens every resource the service
 // uses, injects them into the services, builds the HTTP server, and owns
@@ -36,9 +37,9 @@ import (
 	"github.com/hammadallauddin/switchyard/internal/app/admin"
 	"github.com/hammadallauddin/switchyard/internal/app/completion"
 	"github.com/hammadallauddin/switchyard/internal/app/provider"
+	"github.com/hammadallauddin/switchyard/internal/app/retention"
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
 	"github.com/hammadallauddin/switchyard/internal/app/spending"
-	"github.com/hammadallauddin/switchyard/internal/domain/budget"
 	"github.com/hammadallauddin/switchyard/internal/domain/policy"
 	"github.com/hammadallauddin/switchyard/internal/infra/changefeed"
 	"github.com/hammadallauddin/switchyard/internal/infra/outboxrelay"
@@ -141,6 +142,9 @@ type resources struct {
 	tenancyFeed *kgo.Client
 	// valkey holds the rate limit buckets (control plane only; else nil).
 	valkey *redis.Client
+	// ledgerFeed reads usage events into the ledger, as a member of the
+	// ledger's consumer group (control plane only; else nil).
+	ledgerFeed *kgo.Client
 }
 
 // openResources opens every resource the config names; if one fails, the
@@ -163,8 +167,8 @@ func openResources(
 	return res, nil
 }
 
-// openControlPlane opens the database (migrating it when configured) and
-// the Kafka producer, and makes sure the event topic exists.
+// openControlPlane opens the database (migrating it when configured),
+// Kafka (openKafka) and Valkey.
 func (r *resources) openControlPlane(
 	ctx context.Context, cfg config, logger *slog.Logger, getenv func(string) string,
 ) error {
@@ -184,6 +188,24 @@ func (r *resources) openControlPlane(
 		}
 		logger.Info("database migrated", slog.Int("applied", applied))
 	}
+	if err := r.openKafka(ctx, cfg); err != nil {
+		return err
+	}
+	password, err := platform.LoadSecret(getenv, cfg.Valkey.PasswordVar)
+	if err != nil {
+		return fmt.Errorf("valkey: %w", err)
+	}
+	r.valkey, err = platform.OpenValkey(ctx, platform.ValkeyServer{
+		Addr: cfg.Valkey.Addr, Username: cfg.Valkey.Username, Password: password,
+	})
+	return err
+}
+
+// openKafka connects the event producer, makes sure the topics exist, and
+// connects the consumers: the gateway's tenancy change feed and the
+// ledger's usage consumer.
+func (r *resources) openKafka(ctx context.Context, cfg config) error {
+	var err error
 	if r.kafka, err = platform.NewKafkaProducer(ctx, cfg.Kafka.Brokers, cfg.Service.Name); err != nil {
 		return err
 	}
@@ -199,14 +221,12 @@ func (r *resources) openControlPlane(
 	); err != nil {
 		return err
 	}
-	password, err := platform.LoadSecret(getenv, cfg.Valkey.PasswordVar)
-	if err != nil {
-		return fmt.Errorf("valkey: %w", err)
+	if r.ledgerFeed, err = platform.NewKafkaGroupConsumer(ctx, cfg.Kafka.Brokers, cfg.Service.Name, platform.KafkaGroup{
+		Name: usagefeed.Group, Topic: usagefeed.Topic,
+	}); err != nil {
+		return err
 	}
-	r.valkey, err = platform.OpenValkey(ctx, platform.ValkeyServer{
-		Addr: cfg.Valkey.Addr, Username: cfg.Valkey.Username, Password: password,
-	})
-	return err
+	return nil
 }
 
 // ready reports whether the service can do its work: with the control
@@ -223,6 +243,9 @@ func (r *resources) ready(ctx context.Context) error {
 
 // close releases the resources, in reverse order of opening.
 func (r *resources) close() {
+	if r.ledgerFeed != nil {
+		r.ledgerFeed.Close()
+	}
 	if r.valkey != nil {
 		_ = r.valkey.Close()
 	}
@@ -289,7 +312,13 @@ type services struct {
 	// each team's budget, publishing a usage event per call.
 	completions *completion.Service
 	usage       *usagefeed.Publisher
-	logger      *slog.Logger
+	// ledger holds every call's usage and the spend totals reports read.
+	ledger *postgres.Ledger
+	// usageConsumer records each usage event in the ledger; retention
+	// deletes the ledger's old raw events.
+	usageConsumer *usagefeed.Consumer
+	retention     *retention.Job
+	logger        *slog.Logger
 }
 
 // newServices builds the services, injecting the resources each one needs.
@@ -300,7 +329,7 @@ func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(st
 		logger: logger,
 	}
 	if !cfg.ControlPlane.Enabled {
-		svc.completions = completion.New(svc.router, svc.route, nil, nil, time.Now)
+		svc.completions = completion.New(svc.router, svc.route, nil, nil, time.Now, newID)
 		return svc, nil
 	}
 	token, err := platform.LoadSecret(getenv, cfg.ControlPlane.AdminTokenVar)
@@ -323,20 +352,19 @@ func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(st
 	}, logger)
 	svc.tenancyFeed = res.tenancyFeed
 	svc.limiter = valkey.NewLimiter(res.valkey, time.Now)
-	tracker := spending.NewTracker(valkey.NewSpendCounter(res.valkey), noLedgerYet{}, spending.Options{
+	svc.ledger = postgres.NewLedger(res.pool, time.Now)
+	// A month's counter missing from Valkey (expired, or lost with Valkey's
+	// data) starts from what the ledger has recorded.
+	tracker := spending.NewTracker(valkey.NewSpendCounter(res.valkey), svc.ledger, spending.Options{
 		Replicas: cfg.ControlPlane.GatewayReplicas, Now: time.Now,
 	}, logger)
 	svc.usage = usagefeed.New(res.kafka, logger)
-	svc.completions = completion.New(svc.router, svc.route, tracker, svc.usage, time.Now)
+	svc.usageConsumer = usagefeed.NewConsumer(res.ledgerFeed, svc.ledger, usagefeed.ConsumerOptions{}, logger)
+	svc.retention = retention.New(svc.ledger, retention.Options{
+		Keep: cfg.Ledger.Retention.Keep, Every: cfg.Ledger.Retention.Every, BatchSize: cfg.Ledger.Retention.BatchSize,
+	}, logger)
+	svc.completions = completion.New(svc.router, svc.route, tracker, svc.usage, time.Now, newID)
 	return svc, nil
-}
-
-// noLedgerYet is the month-to-date spend source until the ledger (Phase 6)
-// totals usage events: a month's counter starts at zero.
-type noLedgerYet struct{}
-
-func (noLedgerYet) MonthToDate(context.Context, string, time.Time) (budget.Micros, error) {
-	return 0, nil
 }
 
 // ready is the readiness check: the resources answer and, with the control
@@ -362,6 +390,7 @@ func (s services) controllers(health *platform.Health, logger *slog.Logger) rest
 	}
 	if s.admin != nil {
 		controllers.Admin = rest.NewAdminController(s.admin, s.adminAuth, time.Now, logger)
+		controllers.Ledger = rest.NewLedgerController(s.ledger, s.admin, time.Now, logger)
 		controllers.Keys = rest.NewKeyAuth(s.keys, time.Now)
 		controllers.Limits = rest.NewRateLimit(s.limiter, logger)
 	}
@@ -369,7 +398,8 @@ func (s services) controllers(health *platform.Health, logger *slog.Logger) rest
 }
 
 // startBackground starts the work that runs beside the server (the outbox
-// relay, the key sync and its change feed) and returns a function that
+// relay, the key sync and its change feed, the ledger's usage consumer and
+// its retention job) and returns a function that
 // stops it and waits for it to finish. The work gets its own context, so
 // events are still relayed and keys still synced while requests drain
 // after ctx ends.
@@ -383,6 +413,8 @@ func (s services) startBackground(ctx context.Context) (stop func()) {
 	workers.Go(func() { s.relay.Run(backgroundCtx) })
 	workers.Go(func() { changefeed.Watch(backgroundCtx, s.tenancyFeed, changes, s.logger) })
 	workers.Go(func() { s.keySync.Run(backgroundCtx, changes) })
+	workers.Go(func() { s.usageConsumer.Run(backgroundCtx) })
+	workers.Go(func() { s.retention.Run(backgroundCtx) })
 	return func() {
 		// The last requests have finished: send their usage events first.
 		flushCtx, flushCancel := context.WithTimeout(backgroundCtx, usageFlushTimeout)

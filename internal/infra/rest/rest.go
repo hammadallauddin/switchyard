@@ -42,9 +42,10 @@ type Controllers struct {
 	Health *HealthController
 	Chat   *ChatController
 	Docs   *DocsController
-	Admin  *AdminController // nil when the control plane is off: its routes are left out
-	Keys   *KeyAuth         // nil when the control plane is off: the gateway is open
-	Limits *RateLimit       // nil when the control plane is off: no rate limits
+	Admin  *AdminController  // nil when the control plane is off: its routes are left out
+	Ledger *LedgerController // nil when the control plane is off: its routes are left out
+	Keys   *KeyAuth          // nil when the control plane is off: the gateway is open
+	Limits *RateLimit        // nil when the control plane is off: no rate limits
 }
 
 // route is one endpoint: a method and path, and the controller function
@@ -93,6 +94,13 @@ func routes(c Controllers) []route { //nolint:varnamelen // c is read once per l
 			route{Method: http.MethodPost, Path: "/admin/v1/teams/{id}/keys", Handler: guard(c.Admin.issueKey)},
 			route{Method: http.MethodPost, Path: "/admin/v1/keys/{id}/revoke", Handler: guard(c.Admin.revokeKey)},
 		)
+		if c.Ledger != nil {
+			table = append(table,
+				route{Method: http.MethodGet, Path: "/admin/v1/spend/month-to-date", Handler: guard(c.Ledger.monthToDate)},
+				route{Method: http.MethodGet, Path: "/admin/v1/reports/spend", Handler: guard(c.Ledger.spendReport)},
+				route{Method: http.MethodGet, Path: "/admin/v1/keys/last-used", Handler: guard(c.Ledger.keysLastUsed)},
+			)
+		}
 	}
 	return table
 }

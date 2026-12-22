@@ -22,6 +22,9 @@ var (
 
 // Event records one gateway call.
 type Event struct {
+	// ID is unique to the event; consumers deduplicate redeliveries by it.
+	// RequestID comes from the client, so it may repeat.
+	ID        string
 	RequestID string
 	TeamID    string
 	KeyID     string
@@ -47,7 +50,9 @@ type Event struct {
 // Validate reports every problem with the event.
 func (e Event) Validate() error {
 	var errs []error
-	for name, value := range map[string]string{"request_id": e.RequestID, "team_id": e.TeamID, "key_id": e.KeyID} {
+	for name, value := range map[string]string{
+		"event_id": e.ID, "request_id": e.RequestID, "team_id": e.TeamID, "key_id": e.KeyID,
+	} {
 		if value == "" {
 			errs = append(errs, fmt.Errorf("%s %w", name, ErrMissingField))
 		}

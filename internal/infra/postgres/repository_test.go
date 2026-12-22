@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"sync"
@@ -69,12 +70,19 @@ func runIntegration(m *testing.M) int {
 	return m.Run()
 }
 
+// maintenanceDSN points at the server's postgres database, for CREATE
+// DATABASE. Never connect to the template for that: a connection open on it
+// makes a parallel test's clone fail (SQLSTATE 55006).
+func maintenanceDSN() string {
+	return strings.Replace(templateDSN, "/template_switchyard?", "/postgres?", 1)
+}
+
 // newPool returns a pool on a fresh database cloned from the migrated
 // template, dropped when the test ends.
 func newPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	name := "test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	admin, err := pgxpool.New(t.Context(), templateDSN)
+	admin, err := pgxpool.New(t.Context(), maintenanceDSN())
 	require.NoError(t, err)
 	defer admin.Close()
 	cloneMu.Lock()
@@ -100,6 +108,14 @@ func newKey(t *testing.T, teamID string, expiresAt time.Time) *tenancy.APIKey {
 	key, _, err := tenancy.GenerateKey(uuid.NewString(), teamID, "ci", testNow, expiresAt, rand.Reader)
 	require.NoError(t, err)
 	return key
+}
+
+// migrationCount is how many migrations the binary carries.
+func migrationCount(t *testing.T) int {
+	t.Helper()
+	files, err := fs.Glob(database.Migrations(), "*.sql")
+	require.NoError(t, err)
+	return len(files)
 }
 
 // auditActions lists the audit log's actions, oldest first.
@@ -129,7 +145,7 @@ func TestMigratePostgres_RunsOnlyNewMigrations(t *testing.T) {
 	var version int64
 	require.NoError(t, pool.QueryRow(t.Context(),
 		"SELECT max(version_id) FROM migrations WHERE is_applied").Scan(&version))
-	assert.Equal(t, int64(1), version)
+	assert.Equal(t, int64(migrationCount(t)), version)
 }
 
 // TestMigratePostgres_ReplicasStartingTogether: replicas starting at once
@@ -138,7 +154,7 @@ func TestMigratePostgres_RunsOnlyNewMigrations(t *testing.T) {
 func TestMigratePostgres_ReplicasStartingTogether(t *testing.T) {
 	t.Parallel()
 	name := "empty_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	admin, err := pgxpool.New(t.Context(), templateDSN)
+	admin, err := pgxpool.New(t.Context(), maintenanceDSN())
 	require.NoError(t, err)
 	defer admin.Close()
 	_, err = admin.Exec(t.Context(), "CREATE DATABASE "+name+" TEMPLATE template0")
@@ -168,7 +184,7 @@ func TestMigratePostgres_ReplicasStartingTogether(t *testing.T) {
 	for _, n := range applied {
 		total += n
 	}
-	assert.Equal(t, 1, total, "the one migration ran once")
+	assert.Equal(t, migrationCount(t), total, "each migration ran once")
 }
 
 func TestOpenPostgres_UnreachableServer(t *testing.T) {

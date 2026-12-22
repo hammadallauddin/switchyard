@@ -15,3 +15,6 @@
 *.exe
 # Generated local stack secrets (make up)
 /deploy/secrets/
+
+# Database backups (scripts/ops/backup.sh)
+/backups/

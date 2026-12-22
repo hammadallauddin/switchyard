@@ -2,15 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/hammadallauddin/switchyard/resources/schemas/usage-event.v1.json",
   "title": "Usage event v1",
-  "description": "Value of every record on topic switchyard.usage.v1: one gateway call. The record key is team_id; the request_id header repeats request_id. Delivery is at-least-once: consumers deduplicate by request_id. New optional fields may appear; removing or changing one needs a v2 topic.",
+  "description": "Value of every record on topic switchyard.usage.v1: one gateway call. The record key is team_id; the request_id header repeats request_id. Delivery is at-least-once: consumers deduplicate by event_id (request_id comes from the client and may repeat). New optional fields may appear; removing or changing one needs a v2 topic.",
   "type": "object",
   "required": [
-    "schema_version", "request_id", "team_id", "key_id", "prompt_tokens", "completion_tokens",
+    "schema_version", "event_id", "request_id", "team_id", "key_id", "prompt_tokens", "completion_tokens",
     "reasoning_tokens", "cost_micros", "usage_estimated", "status", "latency_ms", "fallback_count",
     "streamed", "occurred_at"
   ],
   "properties": {
     "schema_version": { "const": 1 },
+    "event_id": { "type": "string", "format": "uuid", "description": "unique to the event (UUIDv7)" },
     "request_id": { "type": "string", "minLength": 1, "description": "the X-Request-ID of the call" },
     "team_id": { "type": "string", "format": "uuid" },
     "key_id": { "type": "string", "format": "uuid" },

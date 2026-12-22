@@ -54,6 +54,13 @@ func usageEvents(t *testing.T, want ...string) map[string]map[string]any {
 	return events
 }
 
+// costOf is what the call that got answer cost, from its usage event.
+func costOf(t *testing.T, answer reply) int64 {
+	t.Helper()
+	id := answer.header.Get("X-Request-ID")
+	return int64(usageEvents(t, id)[id]["cost_micros"].(float64))
+}
+
 // monthSpend reads a team's spend counter for this month from Valkey.
 func monthSpend(t *testing.T, teamID string) int64 {
 	t.Helper()
@@ -86,6 +93,7 @@ func TestE2E_ACallIsChargedToItsTeamAndRecorded(t *testing.T) {
 		event := events[id]
 		assert.Equal(t, teamID, event["team_id"])
 		assert.NotEmpty(t, event["key_id"])
+		assert.NotEmpty(t, event["event_id"], "each event has its own ID")
 		assert.Equal(t, "gemini-primary", event["provider"])
 		assert.InDelta(t, 200, event["status"], 0)
 		assert.Equal(t, wantStreamed, event["streamed"])
@@ -117,4 +125,29 @@ func TestE2E_ATeamOverItsBudgetIsRefused(t *testing.T) {
 	small := doAs(t, key, http.MethodPost, serviceURL+"/v1/chat/completions",
 		`{"max_tokens":100,"messages":[{"role":"user","content":"hi"}]}`)
 	assert.Equal(t, http.StatusOK, small.code, small.body)
+}
+
+// TestE2E_ALostBudgetCounterIsReseededFromTheLedger: when a team's month
+// counter is gone from Valkey (expired, or Valkey lost its data), the next
+// call starts it again from what the ledger has recorded, so the team's
+// earlier spend still counts against its budget.
+func TestE2E_ALostBudgetCounterIsReseededFromTheLedger(t *testing.T) {
+	t.Parallel()
+	teamID, key := newTeamKey(t, `"rps":100,"burst":100,"budget_micros":1000000`)
+	first := doAs(t, key, http.MethodPost, serviceURL+"/v1/chat/completions", chatRequest)
+	require.Equal(t, http.StatusOK, first.code, first.body)
+	firstCost := costOf(t, first)
+	pool := openDatabase(t)
+	require.Eventually(t, func() bool { return ledgerOf(t, pool, teamID).totals == firstCost }, ledgerWait, tick,
+		"the ledger has recorded the first call")
+
+	store := redis.NewClient(&redis.Options{Addr: valkeyAddr, Username: testutil.ValkeyUser, Password: testValkeyPassword})
+	t.Cleanup(func() { _ = store.Close() })
+	counter := "spend:{" + teamID + "}:" + time.Now().UTC().Format("2006-01")
+	require.NoError(t, store.Del(t.Context(), counter).Err())
+
+	second := doAs(t, key, http.MethodPost, serviceURL+"/v1/chat/completions", chatRequest)
+	require.Equal(t, http.StatusOK, second.code, second.body)
+	secondCost := costOf(t, second)
+	assert.Equal(t, firstCost+secondCost, monthSpend(t, teamID), "seeded with the first call, then charged the second")
 }

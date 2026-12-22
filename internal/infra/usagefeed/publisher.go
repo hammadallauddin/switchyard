@@ -87,6 +87,7 @@ func (p *Publisher) drop(ctx context.Context, event usage.Event, err error) {
 // wireEvent is a usage event on the wire; see resources/schemas/usage-event.v1.json.
 type wireEvent struct {
 	SchemaVersion    int       `json:"schema_version"`
+	EventID          string    `json:"event_id"`
 	RequestID        string    `json:"request_id"`
 	TeamID           string    `json:"team_id"`
 	KeyID            string    `json:"key_id"`
@@ -109,7 +110,8 @@ func encode(event usage.Event) ([]byte, error) {
 		return nil, fmt.Errorf("invalid usage event: %w", err)
 	}
 	return json.Marshal(wireEvent{
-		SchemaVersion: usage.SchemaVersion, RequestID: event.RequestID, TeamID: event.TeamID, KeyID: event.KeyID,
+		SchemaVersion: usage.SchemaVersion, EventID: event.ID,
+		RequestID: event.RequestID, TeamID: event.TeamID, KeyID: event.KeyID,
 		Provider: event.Provider, Model: event.Model,
 		PromptTokens: event.PromptTokens, CompletionTokens: event.CompletionTokens,
 		ReasoningTokens: event.ReasoningTokens, CostMicros: int64(event.Cost), UsageEstimated: event.UsageEstimated,
