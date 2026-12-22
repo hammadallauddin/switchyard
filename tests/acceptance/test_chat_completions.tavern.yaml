@@ -127,3 +127,68 @@ stages:
       status_code: 401
       json:
         error: { type: invalid_request_error, code: invalid_api_key, message: !anystr }
+
+---
+test_name: A team over its rate limit is told when to retry
+
+includes:
+  - !include config/common.yaml
+
+stages:
+  - name: the operator creates a team allowed one request a second
+    request:
+      url: "{base_url}/admin/v1/teams"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: &admin_limited
+        Authorization: "Bearer {tavern.env_vars.SWITCHYARD_ADMIN_TOKEN}"
+      json:
+        slug: "acc-limited-{tavern.env_vars.ACCEPTANCE_RUN_ID}"
+        name: Acceptance rate limited
+        rps: 1
+        burst: 1
+    response:
+      status_code: 201
+      save:
+        json:
+          team_id: id
+
+  - name: the operator issues the team a key
+    request:
+      url: "{base_url}/admin/v1/teams/{team_id}/keys"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *admin_limited
+      json: { name: acceptance }
+    response:
+      status_code: 201
+      save:
+        json:
+          team_key: key
+
+  - name: the first request takes the team's only token (an empty body, so no provider is called)
+    max_retries: 10 # a new key reaches the gateway within about a second
+    delay_after: 0.2 # still under a second: the token is not back yet
+    request:
+      url: "{base_url}/v1/chat/completions"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: &limited
+        Authorization: "Bearer {team_key}"
+      json: {}
+    response:
+      status_code: 400
+
+  - name: POST /v1/chat/completions right after is 429 with Retry-After
+    request:
+      url: "{base_url}/v1/chat/completions"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *limited
+      json: {}
+    response:
+      status_code: 429
+      headers:
+        Retry-After: "1"
+      json:
+        error: { type: invalid_request_error, code: rate_limit_exceeded, message: !anystr }

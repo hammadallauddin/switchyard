@@ -209,7 +209,7 @@ definitions:
       code:
         description: |-
           invalid_request, request_too_large, invalid_api_key, unauthorized, too_many_attempts,
-          not_found, conflict, not_ready, upstream_unavailable, upstream_rejected, upstream_error
+          not_found, conflict, not_ready, rate_limit_exceeded, upstream_unavailable, upstream_rejected, upstream_error
           or internal_error.
         type: string
       message:
@@ -730,6 +730,10 @@ paths:
             $ref: '#/definitions/ErrorResponse'
         "413":
           description: body over 4 MiB
+          schema:
+            $ref: '#/definitions/ErrorResponse'
+        "429":
+          description: the team's rate limit is used up; see Retry-After
           schema:
             $ref: '#/definitions/ErrorResponse'
         "502":

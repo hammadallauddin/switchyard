@@ -4,13 +4,14 @@
 # service (cmd/service).
 # Environment: the end-to-end tests (make test-e2e, and CI), which run the
 #   service in-process on the test machine against the in-process mock
-#   provider (internal/mock/llm) on port 18090, and PostgreSQL and Kafka in
-#   containers the e2e spec starts (Kafka on port 19092).
+#   provider (internal/mock/llm) on port 18090, and PostgreSQL, Kafka and Valkey in
+#   containers the e2e spec starts (Kafka on port 19092, Valkey on 16379).
 # Selected by: the e2e spec, cmd/service/main_test.go, passes this file.
 # Other profiles: local (a developer machine, in Docker).
 #   prod comes later.
 # Secrets: none real; the e2e spec supplies fake keys for the variables below,
-#   DATABASE_URL for its Postgres container and a test SWITCHYARD_ADMIN_TOKEN.
+#   DATABASE_URL for its Postgres container, a test SWITCHYARD_ADMIN_TOKEN and
+#   VALKEY_PASSWORD.
 
 service:
   name: switchyard
@@ -82,3 +83,11 @@ kafka:
   # One broker: one replica.
   topic_partitions: 3
   topic_replicas: 1
+
+# Valkey keeps the gateway's shared counters: each team's rate limit bucket.
+valkey:
+  addr: localhost:16379
+  # ACL user, allowed only the gateway's keys.
+  username: switchyard
+  # Env var holding the password.
+  password_env: VALKEY_PASSWORD

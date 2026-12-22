@@ -60,6 +60,10 @@ const (
 	testProfileLLMAddr = "127.0.0.1:18090"
 	// testProfileKafkaPort must match kafka.brokers in configuration-test.yaml.
 	testProfileKafkaPort = 19092
+	// testProfileValkeyPort must match valkey.addr in configuration-test.yaml.
+	testProfileValkeyPort = 16379
+	// testValkeyPassword is the Valkey password the service under test gets.
+	testValkeyPassword = "e2e-valkey-password" //nolint:gosec // a made-up password for the test container
 	// postgresImage must match deploy/compose.yaml.
 	postgresImage = "postgres:18-alpine"
 	// testAdminToken is the admin token the service under test gets.
@@ -82,6 +86,7 @@ var (
 	// check what the service wrote and published.
 	databaseURL string //nolint:gochecknoglobals // see above
 	kafkaBroker string //nolint:gochecknoglobals // see above
+	valkeyAddr  string //nolint:gochecknoglobals // see above
 	// teamKey is an active team API key on that service, for scenarios that
 	// call the gateway as a team.
 	teamKey string //nolint:gochecknoglobals // see above
@@ -170,9 +175,19 @@ func startContainers() (func(), error) {
 		return nil, err
 	}
 	kafkaBroker = kafka.Broker
+	valkey, err := testutil.StartValkey(ctx, testProfileValkeyPort, testValkeyPassword)
+	if err != nil {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), containerTimeout)
+		defer stopCancel()
+		_ = kafka.Stop(stopCtx)
+		stop()
+		return nil, err
+	}
+	valkeyAddr = valkey.Addr
 	return func() {
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), containerTimeout)
 		defer stopCancel()
+		_ = valkey.Stop(stopCtx)
 		_ = kafka.Stop(stopCtx)
 		stop()
 	}, nil
@@ -185,6 +200,8 @@ func testEnv(name string) string {
 		return databaseURL
 	case "SWITCHYARD_ADMIN_TOKEN":
 		return testAdminToken
+	case "VALKEY_PASSWORD":
+		return testValkeyPassword
 	default:
 		return fakeKeys(name)
 	}
@@ -336,7 +353,8 @@ func freePort(t *testing.T) string {
 func controlPlaneBlock(broker string) string {
 	return "controlplane:\n  enabled: true\n  admin_token_env: SWITCHYARD_ADMIN_TOKEN\n" +
 		"database:\n  dsn_env: DATABASE_URL\n  migrate: true\n" +
-		"kafka:\n  brokers: [" + broker + "]\n"
+		"kafka:\n  brokers: [" + broker + "]\n" +
+		"valkey:\n  addr: " + valkeyAddr + "\n  username: switchyard\n  password_env: VALKEY_PASSWORD\n"
 }
 
 // fakeKeys supplies a made-up value for every API key variable.
@@ -460,12 +478,14 @@ func TestE2E_ShippedConfigsAreValid(t *testing.T) {
 			content, err := os.ReadFile(shipped(profile))
 			require.NoError(t, err)
 			port := freePort(t)
-			// Only the addresses change: the port, and the broker of the e2e
-			// Kafka (the database comes from DATABASE_URL in testEnv).
+			// Only the addresses change: the port, the e2e Kafka broker and
+			// Valkey (the database comes from DATABASE_URL in testEnv).
 			portLine := regexp.MustCompile(`(?m)^(\s*port:).*$`)
 			config := portLine.ReplaceAllString(string(content), "${1} "+port)
 			brokersLine := regexp.MustCompile(`(?m)^(\s*brokers:).*$`)
 			config = brokersLine.ReplaceAllString(config, "${1} ["+kafkaBroker+"]")
+			addrLine := regexp.MustCompile(`(?m)^(\s*addr:).*$`) // valkey.addr
+			config = addrLine.ReplaceAllString(config, "${1} "+valkeyAddr)
 			startService(t, port, writeConfig(t, config), testEnv, io.Discard)
 		})
 	}

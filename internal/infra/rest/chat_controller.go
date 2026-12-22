@@ -65,6 +65,7 @@ func NewChatController(router completer, route policy.Route, log *slog.Logger) *
 //	@Failure		400	{object}	errorBody	"invalid request"
 //	@Failure		401	{object}	errorBody	"missing, unknown, revoked or expired API key"
 //	@Failure		413	{object}	errorBody	"body over 4 MiB"
+//	@Failure		429	{object}	errorBody	"the team's rate limit is used up; see Retry-After"
 //	@Failure		502	{object}	errorBody	"every provider failed"
 //	@Failure		503	{object}	errorBody	"the gateway has not loaded its keys yet"
 //	@Router			/v1/chat/completions [post]

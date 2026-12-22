@@ -628,6 +628,12 @@
                             "$ref": "#/definitions/ErrorResponse"
                         }
                     },
+                    "429": {
+                        "description": "the team's rate limit is used up; see Retry-After",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
                     "502": {
                         "description": "every provider failed",
                         "schema": {
@@ -925,7 +931,7 @@
                     }
                 },
                 "code": {
-                    "description": "invalid_request, request_too_large, invalid_api_key, unauthorized, too_many_attempts,\nnot_found, conflict, not_ready, upstream_unavailable, upstream_rejected, upstream_error\nor internal_error.",
+                    "description": "invalid_request, request_too_large, invalid_api_key, unauthorized, too_many_attempts,\nnot_found, conflict, not_ready, rate_limit_exceeded, upstream_unavailable, upstream_rejected, upstream_error\nor internal_error.",
                     "type": "string"
                 },
                 "message": {

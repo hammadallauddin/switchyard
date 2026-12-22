@@ -29,6 +29,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/hammadallauddin/switchyard/internal/app/access"
@@ -40,6 +41,7 @@ import (
 	"github.com/hammadallauddin/switchyard/internal/infra/outboxrelay"
 	"github.com/hammadallauddin/switchyard/internal/infra/postgres"
 	"github.com/hammadallauddin/switchyard/internal/infra/rest"
+	"github.com/hammadallauddin/switchyard/internal/infra/valkey"
 	"github.com/hammadallauddin/switchyard/internal/integrations/anthropic"
 	"github.com/hammadallauddin/switchyard/internal/integrations/gemini"
 	"github.com/hammadallauddin/switchyard/internal/integrations/openaicompat"
@@ -130,6 +132,8 @@ type resources struct {
 	// tenancyFeed reads the control plane's events back, so the gateway
 	// reloads its keys when they change (control plane only; else nil).
 	tenancyFeed *kgo.Client
+	// valkey holds the rate limit buckets (control plane only; else nil).
+	valkey *redis.Client
 }
 
 // openResources opens every resource the config names; if one fails, the
@@ -181,7 +185,18 @@ func (r *resources) openControlPlane(
 	}); err != nil {
 		return err
 	}
-	r.tenancyFeed, err = platform.NewKafkaConsumer(ctx, cfg.Kafka.Brokers, cfg.Service.Name, postgres.TenancyTopic)
+	if r.tenancyFeed, err = platform.NewKafkaConsumer(
+		ctx, cfg.Kafka.Brokers, cfg.Service.Name, postgres.TenancyTopic,
+	); err != nil {
+		return err
+	}
+	password, err := platform.LoadSecret(getenv, cfg.Valkey.PasswordVar)
+	if err != nil {
+		return fmt.Errorf("valkey: %w", err)
+	}
+	r.valkey, err = platform.OpenValkey(ctx, platform.ValkeyServer{
+		Addr: cfg.Valkey.Addr, Username: cfg.Valkey.Username, Password: password,
+	})
 	return err
 }
 
@@ -199,6 +214,9 @@ func (r *resources) ready(ctx context.Context) error {
 
 // close releases the resources, in reverse order of opening.
 func (r *resources) close() {
+	if r.valkey != nil {
+		_ = r.valkey.Close()
+	}
 	if r.tenancyFeed != nil {
 		r.tenancyFeed.Close()
 	}
@@ -256,7 +274,9 @@ type services struct {
 	keys        *access.Store
 	keySync     *access.Syncer
 	tenancyFeed *kgo.Client
-	logger      *slog.Logger
+	// limiter holds each team to its rate limit.
+	limiter *valkey.Limiter
+	logger  *slog.Logger
 }
 
 // newServices builds the services, injecting the resources each one needs.
@@ -288,6 +308,7 @@ func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(st
 		Poll: cfg.ControlPlane.KeysPollInterval,
 	}, logger)
 	svc.tenancyFeed = res.tenancyFeed
+	svc.limiter = valkey.NewLimiter(res.valkey, time.Now)
 	return svc, nil
 }
 
@@ -315,6 +336,7 @@ func (s services) controllers(health *platform.Health, logger *slog.Logger) rest
 	if s.admin != nil {
 		controllers.Admin = rest.NewAdminController(s.admin, s.adminAuth, time.Now, logger)
 		controllers.Keys = rest.NewKeyAuth(s.keys, time.Now)
+		controllers.Limits = rest.NewRateLimit(s.limiter, logger)
 	}
 	return controllers
 }

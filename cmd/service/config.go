@@ -71,6 +71,7 @@ type config struct {
 	ControlPlane controlPlaneConfig `yaml:"controlplane"`
 	Database     databaseConfig     `yaml:"database"`
 	Kafka        kafkaConfig        `yaml:"kafka"`
+	Valkey       valkeyConfig       `yaml:"valkey"`
 }
 
 // controlPlaneConfig turns the control plane on and tunes its outbox relay.
@@ -104,6 +105,14 @@ type kafkaConfig struct {
 	Brokers         []string `yaml:"brokers"`
 	TopicPartitions int32    `yaml:"topic_partitions"` // zero uses defaultTopicPartitions
 	TopicReplicas   int16    `yaml:"topic_replicas"`   // zero uses defaultTopicReplicas
+}
+
+// valkeyConfig is where the gateway keeps its shared counters (rate limit
+// buckets). The password comes from the env var password_env names.
+type valkeyConfig struct {
+	Addr        string `yaml:"addr"`         // host:port
+	Username    string `yaml:"username"`     // ACL user; empty for the default user
+	PasswordVar string `yaml:"password_env"` // env var holding the password
 }
 
 // serviceConfig identifies the service in logs (and later metrics and traces).
@@ -244,8 +253,12 @@ func (c config) validateControlPlane() []error {
 		"controlplane.admin_token_env": c.ControlPlane.AdminTokenVar != "",
 		"database.dsn_env":             c.Database.DSNVar != "",
 		"kafka.brokers":                len(c.Kafka.Brokers) > 0,
+		"valkey.addr":                  c.Valkey.Addr != "",
+		"valkey.password_env":          c.Valkey.PasswordVar != "",
 	}
-	for _, name := range []string{"controlplane.admin_token_env", "database.dsn_env", "kafka.brokers"} {
+	for _, name := range []string{
+		"controlplane.admin_token_env", "database.dsn_env", "kafka.brokers", "valkey.addr", "valkey.password_env",
+	} {
 		if !required[name] {
 			errs = append(errs, fmt.Errorf("%s %w", name, errRequired))
 		}

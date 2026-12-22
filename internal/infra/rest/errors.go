@@ -23,6 +23,7 @@ const (
 	codeConflict            = "conflict"
 	codeInvalidAPIKey       = "invalid_api_key"
 	codeNotReady            = "not_ready"
+	codeRateLimitExceeded   = "rate_limit_exceeded"
 
 	typeInvalidRequest = "invalid_request_error"
 	typeUpstream       = "upstream_error"
@@ -39,7 +40,7 @@ type wireError struct {
 	Message string `json:"message"`
 	Type    string `enums:"invalid_request_error,upstream_error,server_error" json:"type"`
 	// invalid_request, request_too_large, invalid_api_key, unauthorized, too_many_attempts,
-	// not_found, conflict, not_ready, upstream_unavailable, upstream_rejected, upstream_error
+	// not_found, conflict, not_ready, rate_limit_exceeded, upstream_unavailable, upstream_rejected, upstream_error
 	// or internal_error.
 	Code string `json:"code"`
 	// Every provider tried, when they all failed.

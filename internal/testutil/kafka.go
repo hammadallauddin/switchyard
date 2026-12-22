@@ -49,15 +49,10 @@ func StartKafka(ctx context.Context, port int) (*Kafka, error) {
 		}
 	}
 	portText := strconv.Itoa(port)
-	containerPort := network.MustParsePort(portText + "/tcp")
 	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		Image:        KafkaImage,
-		ExposedPorts: []string{portText + "/tcp"},
-		HostConfigModifier: func(config *dockercontainer.HostConfig) {
-			config.PortBindings = network.PortMap{containerPort: {{
-				HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: portText,
-			}}}
-		},
+		Image:              KafkaImage,
+		ExposedPorts:       []string{portText + "/tcp"},
+		HostConfigModifier: bindSamePort(portText),
 		Env: map[string]string{
 			"KAFKA_NODE_ID":                          "1",
 			"KAFKA_PROCESS_ROLES":                    "broker,controller",
@@ -86,6 +81,17 @@ func (k *Kafka) Stop(ctx context.Context) error {
 		return fmt.Errorf("stop kafka: %w", err)
 	}
 	return nil
+}
+
+// bindSamePort publishes the container's port on the same localhost port,
+// so the address a service advertises is the one clients dial.
+func bindSamePort(port string) func(*dockercontainer.HostConfig) {
+	containerPort := network.MustParsePort(port + "/tcp")
+	return func(config *dockercontainer.HostConfig) {
+		config.PortBindings = network.PortMap{containerPort: {{
+			HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: port,
+		}}}
+	}
 }
 
 // freePort asks the OS for a port nobody is using.

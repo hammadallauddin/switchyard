@@ -89,3 +89,12 @@ kafka:
   # One broker: one replica; three partitions so consumers can scale.
   topic_partitions: 3
   topic_replicas: 1
+
+# Valkey keeps the gateway's shared counters: each team's rate limit bucket.
+valkey:
+  # The Compose service name.
+  addr: valkey:6379
+  # ACL user, allowed only the gateway's keys.
+  username: switchyard
+  # Env var holding the password.
+  password_env: VALKEY_PASSWORD

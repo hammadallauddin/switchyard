@@ -44,6 +44,7 @@ type Controllers struct {
 	Docs   *DocsController
 	Admin  *AdminController // nil when the control plane is off: its routes are left out
 	Keys   *KeyAuth         // nil when the control plane is off: the gateway is open
+	Limits *RateLimit       // nil when the control plane is off: no rate limits
 }
 
 // route is one endpoint: a method and path, and the controller function
@@ -98,12 +99,16 @@ func routes(c Controllers) []route { //nolint:varnamelen // c is read once per l
 
 // withRequestID gives every request an X-Request-ID, echoed in the
 // response: the client's own if it looks sane, otherwise a new one.
-// withKey guards a gateway handler with the team key, when keys are on.
+// withKey guards a gateway handler with the team key, then the team's rate
+// limit, when the control plane is on.
 func (c Controllers) withKey(handler http.HandlerFunc) http.HandlerFunc {
-	if c.Keys == nil {
-		return handler
+	if c.Limits != nil {
+		handler = c.Limits.guard(handler)
 	}
-	return c.Keys.guard(handler)
+	if c.Keys != nil {
+		handler = c.Keys.guard(handler)
+	}
+	return handler
 }
 
 func withRequestID(next http.Handler) http.Handler {
