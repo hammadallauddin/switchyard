@@ -92,8 +92,18 @@ same for the e2e tests. Add a resource in both:
    need it in `newServices`. If readiness depends on it, give
    `platform.NewHealth` a check that pings it.
 2. **`main_test.go`**: start it in `runE2E` step 1, as a container
-   (Testcontainers) or an in-process fake (a `start<Name>` helper in
-   `main_test.go`), and point the test profile at it.
+   (Testcontainers, in `startContainers`) or an in-process fake (a
+   `start<Name>` helper in `main_test.go`), and point the test profile at
+   it. Pick the lightest faithful image (Kafka: `apache/kafka-native`,
+   ready in about a second).
+3. **`deploy/compose.yaml`**: add the service with a health check and the
+   same image, so `make up` runs it locally.
+
+The control plane is the worked example: `openControlPlane` opens the pool
+(migrating it when `database.migrate` is set), the Kafka producer and the
+topic; `newServices` builds the admin service, auth and outbox relay; the
+relay runs beside the server (`startBackground`) and stops after requests
+drain, so their events are still relayed.
 
 ## A config setting
 
@@ -105,27 +115,43 @@ same for the e2e tests. Add a resource in both:
 
 ## A database table, query and repository
 
-The database arrives in Phase 4 with goose (migrations) and sqlc (query code).
-When it does:
+PostgreSQL with goose (migrations) and sqlc (query code):
 
-1. **Migration**: `resources/database/<db>/migrations/NNNN_<what>.sql`, the next
+1. **Migration**: `resources/database/migrations/NNNN_<what>.sql`, the next
    number, with `-- +goose Up` and `-- +goose Down` sections. Never edit one
-   that is merged; add a new one.
-2. **Queries**: plain SQL in `resources/database/<db>/queries/<table>.sql`,
-   each named for sqlc (`-- name: GetTeam :one`). `make generate` writes the
-   Go code into `internal/infra/postgres/<db>/<db>db`; never edit it.
-3. **Repository**: `internal/infra/postgres/<db>/<table>.go`. It wraps the
-   generated queries, maps rows to domain types, and satisfies the interface
-   the use case declared:
+   that is merged; add a new one. At startup (`database.migrate: true`) goose
+   applies only migrations not yet recorded in the `migrations` table.
+2. **Queries**: plain SQL in `resources/database/queries/<context>.sql`,
+   each named for sqlc (`-- name: Team :one`), with explicit column lists and
+   an index behind every lookup. `make generate` (sqlc in Docker) writes the
+   Go code into `internal/infra/postgres/queries`; never edit it. CI fails if
+   it is out of date.
+3. **Repository**: `internal/infra/postgres/`. It wraps the generated
+   queries, maps rows to domain types, saves an aggregate with its outbox
+   and audit rows in one transaction, and satisfies the interface the use
+   case declared:
 
    ```go
-   var _ teams.Repository = (*TeamRepository)(nil)
+   var _ admin.TeamRepository = (*Repository)(nil)
    ```
 
    Not-found becomes the domain's `ErrNotFound`; a database error never
    leaves the package unwrapped.
 4. **Tests**: an integration test (build tag `integration`) against a real
-   Postgres from Testcontainers, with the real migrations.
+   Postgres from Testcontainers, with the real migrations (each test clones a
+   migrated template database), plus the e2e scenario for the use case.
+5. **Naming**: plural snake_case tables, `*_at` timestamps, named
+   constraints (`pk_`, `uq_`, `fk_`, `ck_`, `ix_`).
+
+## A domain event
+
+1. A type in the domain package's `events.go`, recorded by the aggregate
+   method that causes it.
+2. Its JSON in `encodeEvent` (`internal/infra/postgres/outbox.go`) and in
+   `resources/schemas/tenancy-event.v1.json`; the integration test checks
+   one against the other.
+3. The outbox relay publishes it to Kafka, keyed by team; assert it in the
+   e2e scenario.
 
 ## Naming
 
