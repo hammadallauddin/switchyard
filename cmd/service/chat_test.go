@@ -2,9 +2,11 @@
 
 package main_test
 
+// The chat domain end to end: answering a chat request (chat.Request) through
+// the gateway, plain and streamed, and refusing requests the domain rejects.
+
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -58,41 +60,23 @@ func TestE2E_ChatCompletion(t *testing.T) {
 	assert.Equal(t, llm.DefaultReply, text.String())
 }
 
-func TestE2E_GeminiQuotaFallsBackToSecondKey(t *testing.T) {
+// TestE2E_ChatRejectsInvalidRequests: requests that break the chat domain's
+// rules (or are not JSON) get a 400 naming the problem.
+func TestE2E_ChatRejectsInvalidRequests(t *testing.T) {
 	t.Parallel()
-	primary, secondary := startMock(t), startMock(t)
-	addFault(t, primary, `{"status":429}`) // key A's quota is gone, for good
-	port := freePort(t)
-	baseURL := startService(t, port,
-		writeConfig(t, gatewayConfig(port, [2]string{"gemini-primary", primary}, [2]string{"gemini-secondary", secondary})),
-		fakeKeys, io.Discard)
-
-	answer := do(t, http.MethodPost, baseURL+"/v1/chat/completions", chatRequest)
-	require.Equal(t, http.StatusOK, answer.code, answer.body)
-	assert.Equal(t, "gemini-secondary", answer.header.Get("X-Switchyard-Provider"))
-	assert.Contains(t, do(t, http.MethodGet, primary+"/_mock/requests", "").body, `"gemini-3.6-flash":1`,
-		"key A was tried once: its quota error asks for a longer wait than backoff_max, so no retry")
-}
-
-func TestE2E_AllProvidersDown502ListsAttempts(t *testing.T) {
-	t.Parallel()
-	primary, secondary := startMock(t), startMock(t)
-	addFault(t, primary, `{"status":503}`)
-	addFault(t, secondary, `{"status":500}`)
-	port := freePort(t)
-	baseURL := startService(t, port,
-		writeConfig(t, gatewayConfig(port, [2]string{"gemini-primary", primary}, [2]string{"gemini-secondary", secondary})),
-		fakeKeys, io.Discard)
-
-	answer := do(t, http.MethodPost, baseURL+"/v1/chat/completions", chatRequest)
-	assert.Equal(t, http.StatusBadGateway, answer.code)
-	var body struct {
-		Error struct {
-			Code     string           `json:"code"`
-			Attempts []map[string]any `json:"attempts"`
-		} `json:"error"`
+	tests := map[string]string{
+		"no messages":     `{"messages":[]}`,
+		"unknown role":    `{"messages":[{"role":"tool","content":"hi"}]}`,
+		"tools":           `{"tools":[{"type":"function"}],"messages":[{"role":"user","content":"hi"}]}`,
+		"several choices": `{"n":2,"messages":[{"role":"user","content":"hi"}]}`,
+		"not json":        `{"messages":`,
 	}
-	require.NoError(t, json.Unmarshal([]byte(answer.body), &body))
-	assert.Equal(t, "upstream_unavailable", body.Error.Code)
-	assert.Len(t, body.Error.Attempts, 4, "two tries on each key")
+	for name, body := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			answer := do(t, http.MethodPost, serviceURL+"/v1/chat/completions", body)
+			assert.Equal(t, http.StatusBadRequest, answer.code, answer.body)
+			assert.Contains(t, answer.body, `"type":"invalid_request_error"`)
+		})
+	}
 }

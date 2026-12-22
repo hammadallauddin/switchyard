@@ -131,8 +131,14 @@ When it does:
 
 - **Files** are named after what they hold: `chat_controller.go`, `router.go`.
   A test file is named after the file it tests: `router.go` →
-  `router_test.go`. The e2e scenarios in `cmd/service` are named after the
-  feature: `chat_test.go`, `config_test.go`, and `main_test.go` is the harness.
+  `router_test.go`.
+- **E2e tests** (`cmd/service`) are organised by domain or use case, the way
+  the service is designed: `chat_test.go` covers the chat domain,
+  `policy_test.go` the model chain, and `main_test.go` mirrors `main.go`
+  (harness and startup). A new domain or use case gets its own
+  `<domain>_test.go`. Once domains raise events, each scenario asserts the
+  whole effect: the API answer, the database change and the published
+  event.
 - **Tests** are `Test<Type>_<Behaviour>` for the type or function under test:
   `TestChatController_BodyTooLarge`, `TestBreaker_OpensAfterNFailures`. E2e
   tests are `TestE2E_<Behaviour>`.
