@@ -132,6 +132,45 @@ func TestMigratePostgres_RunsOnlyNewMigrations(t *testing.T) {
 	assert.Equal(t, int64(1), version)
 }
 
+// TestMigratePostgres_ReplicasStartingTogether: replicas starting at once
+// on an empty database migrate it exactly once; the others wait on the
+// lock, then find nothing left to do.
+func TestMigratePostgres_ReplicasStartingTogether(t *testing.T) {
+	t.Parallel()
+	name := "empty_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	admin, err := pgxpool.New(t.Context(), templateDSN)
+	require.NoError(t, err)
+	defer admin.Close()
+	_, err = admin.Exec(t.Context(), "CREATE DATABASE "+name+" TEMPLATE template0")
+	require.NoError(t, err)
+	dsn := strings.Replace(templateDSN, "/template_switchyard?", "/"+name+"?", 1)
+
+	const replicas = 4
+	applied := make([]int, replicas)
+	errs := make([]error, replicas)
+	var started sync.WaitGroup
+	for i := range replicas {
+		started.Go(func() {
+			pool, err := pgxpool.New(t.Context(), dsn)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			defer pool.Close()
+			applied[i], errs[i] = platform.MigratePostgres(t.Context(), pool, database.Migrations())
+		})
+	}
+	started.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	total := 0
+	for _, n := range applied {
+		total += n
+	}
+	assert.Equal(t, 1, total, "the one migration ran once")
+}
+
 func TestOpenPostgres_UnreachableServer(t *testing.T) {
 	t.Parallel()
 	_, err := platform.OpenPostgres(t.Context(),

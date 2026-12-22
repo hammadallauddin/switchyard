@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/lock"
 )
 
 // migrationsTable records which migrations have run, one row per version.
@@ -51,8 +52,13 @@ func OpenPostgres(ctx context.Context, dsn Secret, size PostgresPool) (*pgxpool.
 // safe for several replicas to start at once.
 func MigratePostgres(ctx context.Context, pool *pgxpool.Pool, migrations fs.FS) (int, error) {
 	db := stdlib.OpenDBFromPool(pool)
-	defer func() { _ = db.Close() }() // closes the wrapper only, not the pool
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations, goose.WithTableName(migrationsTable))
+	defer func() { _ = db.Close() }()              // closes the wrapper only, not the pool
+	locker, err := lock.NewPostgresSessionLocker() // a Postgres advisory lock, held while migrating
+	if err != nil {
+		return 0, fmt.Errorf("create migration lock: %w", err)
+	}
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations,
+		goose.WithTableName(migrationsTable), goose.WithSessionLocker(locker))
 	if err != nil {
 		return 0, fmt.Errorf("load migrations: %w", err)
 	}
