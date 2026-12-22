@@ -2,7 +2,7 @@ name: Acceptance test coverage
 
 # Checks, without running them, that the acceptance tests expect every response
 # code in the API docs. Runs on pull requests, after a merge to main, and by
-# hand. Running the acceptance tests themselves comes with the staging
+# hand. This is the only place CI runs it: make test skips it. Running the acceptance tests themselves comes with the staging
 # deployment.
 on:
   pull_request:

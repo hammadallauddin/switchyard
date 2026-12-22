@@ -26,7 +26,7 @@ TAVERN_VERSION ?= 4.0.2
 help: ## List the targets.
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
 
-all: clean tidy docs lint test cover build ## Everything a PR needs, no Docker.
+all: clean tidy docs lint test acceptance-coverage cover build ## Everything a PR needs, no Docker.
 
 # ---- Code -------------------------------------------------------------------
 
@@ -61,9 +61,9 @@ run: ## Run the image on :8080 with the local profile; keys come from .env.
 
 # ---- Tests ------------------------------------------------------------------
 
-test: ## Unit tests; coverage data in coverage/unit.
+test: ## Unit tests (not acceptance-coverage, its own step); coverage data in coverage/unit.
 	@rm -rf coverage/unit && mkdir -p coverage/unit
-	$(GO) test $(RACE) -cover -coverpkg=./internal/... ./... -args -test.gocoverdir="$(CURDIR)/coverage/unit"
+	$(GO) test $(RACE) -skip '^TestAcceptance_' -cover -coverpkg=./internal/... ./... -args -test.gocoverdir="$(CURDIR)/coverage/unit"
 
 test-integration: ## Integration tests (needs Docker); coverage data in coverage/integration.
 	@rm -rf coverage/integration && mkdir -p coverage/integration
