@@ -6,7 +6,7 @@
 #   service in-process on the test machine against the in-process mock
 #   provider (internal/mock/llm) on port 18090.
 # Selected by: the e2e spec, cmd/service/main_test.go, passes this file.
-# Other profiles: local (a developer machine, in Docker), staging (Render).
+# Other profiles: local (a developer machine, in Docker).
 #   prod comes later.
 # Secrets: none real; the e2e spec supplies fake keys for the variables below.
 

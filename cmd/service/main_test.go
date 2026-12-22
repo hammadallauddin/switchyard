@@ -208,7 +208,7 @@ func TestE2E_RunsWithTheTestProfile(t *testing.T) {
 
 func TestE2E_ShippedConfigsAreValid(t *testing.T) {
 	t.Parallel()
-	for _, profile := range []string{"local", "staging"} {
+	for _, profile := range []string{"local"} {
 		t.Run(profile, func(t *testing.T) {
 			t.Parallel()
 			content, err := os.ReadFile(shipped(profile))

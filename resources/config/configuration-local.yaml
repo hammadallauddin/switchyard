@@ -5,7 +5,7 @@
 # Environment: a developer machine, running the service in Docker:
 #   docker build -t switchyard . && docker run --env-file .env -p 8080:8080 switchyard
 # Selected by: the default when PROFILE is unset. -config <path> overrides it.
-# Other profiles: test (the e2e tests), staging (Render). prod comes later.
+# Other profiles: test (the e2e tests).
 # Secrets: GEMINI_API_KEY, from a git-ignored .env file (GEMINI_API_KEY=...).
 #   This file names the variable, never the value.
 

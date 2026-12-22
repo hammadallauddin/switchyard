@@ -8,7 +8,6 @@
 #   The tests run in their own container, so they reach it through
 #   host.docker.internal.
 # Selected by: make test-acceptance ENV=local
-# Other environments: staging (Render).
 # Secrets: none; the tests call the public API like any client.
 
 variables:

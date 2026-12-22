@@ -19,7 +19,7 @@
 | `internal/platform`: config loading, secrets that never print, structured logging with redaction, health checks, graceful HTTP shutdown | Control plane, ledger, console |
 | Provider layer: a provider-neutral chat model, a provider factory, and Gemini, OpenAI-compatible and Anthropic adapters, each answering whole or streamed | Per-team routes, budgets and rate limits |
 | The gateway: OpenAI-compatible `/v1/chat/completions` (whole or streamed) over one model chain, with retries, backoff, fallback and circuit breakers; Swagger docs generated from code | Docker Compose stack, observability stack, load and chaos tests |
-| The service binary (`cmd/service`): one config file per profile, a mock LLM provider with fault injection, e2e and YAML acceptance tests, a 17 MB image, Render staging | |
+| The service binary (`cmd/service`): one config file per profile, a mock LLM provider with fault injection, e2e and YAML acceptance tests, a 17 MB image | |
 | CI: lint, unit and e2e tests, SonarQube quality gate (≥ 80% coverage), image, secret, dependency and code security scans | |
 
 ## Why Switchyard
@@ -128,9 +128,9 @@ The API docs are at <http://localhost:8080/docs> (Swagger UI). They are generate
 
 ### Configuration
 
-The project has **one config file per profile** in `resources/config/`: `configuration-local.yaml` (a developer machine, running in Docker; the default), `configuration-staging.yaml` (Render) and `configuration-test.yaml` (the e2e tests). Each file holds every setting of the service, in blocks such as `server:`, and says at the top which environment it is for. `PROFILE` picks the file; `-config <path>` overrides it. Unknown keys are errors, and the service logs which file it loaded. Files name the env var that holds a secret, never the secret.
+The project has **one config file per profile** in `resources/config/`: `configuration-local.yaml` (a developer machine, running in Docker; the default) and `configuration-test.yaml` (the e2e tests). Each file holds every setting of the service, in blocks such as `server:`, and says at the top which environment it is for. `PROFILE` picks the file; `-config <path>` overrides it. Unknown keys are errors, and the service logs which file it loaded. Files name the env var that holds a secret, never the secret.
 
-The `model:` block is the one chain of provider/model pairs every AI request tries, in order. The local and staging profiles use two free Gemini models with one key.
+The `model:` block is the one chain of provider/model pairs every AI request tries, in order. The local profile uses two free Gemini models with one key.
 
 ### Secrets
 
@@ -140,7 +140,7 @@ Secrets (provider API keys, later database passwords) never go in config files, 
 |---|---|
 | Local (Docker) | a git-ignored `.env` file: `docker run --env-file .env …` (`.env` is also kept out of the image's build context) |
 | CI | GitHub Actions secrets |
-| staging / prod | the platform's secret store, injected as env vars |
+| deployed environments (later) | the platform's secret store, injected as env vars |
 
 ## Testing
 
@@ -150,7 +150,7 @@ Secrets (provider API keys, later database passwords) never go in config files, 
 | Unit | `make test` | no |
 | Integration | `make test-integration` | yes |
 | End to end (the service against the mock provider) | `make test-e2e` | no |
-| Acceptance (YAML, pytest + Tavern) against a running service | `make test-acceptance ENV=local` or `ENV=staging` | yes |
+| Acceptance (YAML, pytest + Tavern) against a running service | `make test-acceptance ENV=local` | yes |
 | Coverage (fails under 80%) | `make cover` | no |
 | Everything a PR needs (all of the above that don't need Docker) | `make all` | no |
 | Unit tests with the race detector, in a container | `docker build --target tests .` | yes |
@@ -177,14 +177,9 @@ resources/config/                one config file per profile: configuration-<pro
 tests/acceptance/                YAML acceptance tests and their per-environment configs
 docs/adding-code.md              recipes: adding an endpoint, a domain concept, a provider, a table
 Dockerfile                       the Switchyard image (build, tests, run stages; about 17 MB)
-render.yaml                      the staging deployment on Render
 ```
 
 New code follows the layered layout in [CONTRIBUTING.md](CONTRIBUTING.md#3-where-code-goes); folders are added when the first code needs them.
-
-## Staging
-
-Staging runs on [Render](https://render.com) from `render.yaml`: in the dashboard, **New → Blueprint**, pick this repository, and set `GEMINI_API_KEY` when asked. Render deploys `main` on every merge and checks `/health`. Free instances sleep when idle, so the first request takes up to a minute. Point `tests/acceptance/config/configuration-staging.yaml` at the service's URL and run `make test-acceptance ENV=staging`.
 
 ## Security
 
