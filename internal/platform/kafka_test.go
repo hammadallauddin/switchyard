@@ -4,6 +4,8 @@ package platform
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -14,13 +16,31 @@ import (
 	"github.com/hammadallauddin/switchyard/internal/testutil"
 )
 
+// broker is the one Kafka broker the package's tests share, each on its
+// own topics and groups: brokers booting side by side on a small CI runner
+// have crashed on start.
+var broker string //nolint:gochecknoglobals // set once by TestMain
+
+func TestMain(m *testing.M) {
+	os.Exit(runIntegration(m))
+}
+
+func runIntegration(m *testing.M) int {
+	ctx := context.Background()
+	kafka, err := testutil.StartKafka(ctx, 0)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer func() { _ = kafka.Stop(ctx) }()
+	broker = kafka.Broker
+	return m.Run()
+}
+
 func TestKafka_ProduceToAnEnsuredTopic(t *testing.T) {
 	t.Parallel()
-	kafka, err := testutil.StartKafka(t.Context(), 0)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = kafka.Stop(context.WithoutCancel(t.Context())) })
 
-	producer, err := NewKafkaProducer(t.Context(), []string{kafka.Broker}, "switchyard-test")
+	producer, err := NewKafkaProducer(t.Context(), []string{broker}, "switchyard-test")
 	require.NoError(t, err)
 	t.Cleanup(producer.Close)
 
@@ -31,7 +51,7 @@ func TestKafka_ProduceToAnEnsuredTopic(t *testing.T) {
 	record := &kgo.Record{Topic: topic.Name, Key: []byte("team-1"), Value: []byte(`{"n":1}`)}
 	require.NoError(t, producer.ProduceSync(t.Context(), record).FirstErr())
 
-	consumer, err := kgo.NewClient(kgo.SeedBrokers(kafka.Broker), kgo.ConsumeTopics(topic.Name),
+	consumer, err := kgo.NewClient(kgo.SeedBrokers(broker), kgo.ConsumeTopics(topic.Name),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
 	require.NoError(t, err)
 	t.Cleanup(consumer.Close)
@@ -49,10 +69,7 @@ func TestKafka_ProduceToAnEnsuredTopic(t *testing.T) {
 // carries on after the last committed record.
 func TestKafka_GroupResumesFromItsCommittedOffset(t *testing.T) {
 	t.Parallel()
-	kafka, err := testutil.StartKafka(t.Context(), 0)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = kafka.Stop(context.WithoutCancel(t.Context())) })
-	producer, err := NewKafkaProducer(t.Context(), []string{kafka.Broker}, "switchyard-test")
+	producer, err := NewKafkaProducer(t.Context(), []string{broker}, "switchyard-test")
 	require.NoError(t, err)
 	t.Cleanup(producer.Close)
 	topic := KafkaTopic{Name: "switchyard.group-test.v1", Partitions: 1, Replicas: 1}
@@ -64,7 +81,7 @@ func TestKafka_GroupResumesFromItsCommittedOffset(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
-	first, err := NewKafkaGroupConsumer(ctx, []string{kafka.Broker}, "switchyard-test", group)
+	first, err := NewKafkaGroupConsumer(ctx, []string{broker}, "switchyard-test", group)
 	require.NoError(t, err)
 	var read []*kgo.Record
 	for len(read) < 2 {
@@ -76,7 +93,7 @@ func TestKafka_GroupResumesFromItsCommittedOffset(t *testing.T) {
 	require.NoError(t, first.CommitRecords(ctx, read[0])) // only the first is done
 	first.Close()
 
-	second, err := NewKafkaGroupConsumer(ctx, []string{kafka.Broker}, "switchyard-test", group)
+	second, err := NewKafkaGroupConsumer(ctx, []string{broker}, "switchyard-test", group)
 	require.NoError(t, err)
 	t.Cleanup(second.Close)
 	fetches := second.PollFetches(ctx)

@@ -70,12 +70,19 @@ func runIntegration(m *testing.M) int {
 	return m.Run()
 }
 
+// maintenanceDSN points at the server's postgres database, for CREATE
+// DATABASE. Never connect to the template for that: a connection open on it
+// makes a parallel test's clone fail (SQLSTATE 55006).
+func maintenanceDSN() string {
+	return strings.Replace(templateDSN, "/template_switchyard?", "/postgres?", 1)
+}
+
 // newPool returns a pool on a fresh database cloned from the migrated
 // template, dropped when the test ends.
 func newPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	name := "test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	admin, err := pgxpool.New(t.Context(), templateDSN)
+	admin, err := pgxpool.New(t.Context(), maintenanceDSN())
 	require.NoError(t, err)
 	defer admin.Close()
 	cloneMu.Lock()
@@ -147,7 +154,7 @@ func TestMigratePostgres_RunsOnlyNewMigrations(t *testing.T) {
 func TestMigratePostgres_ReplicasStartingTogether(t *testing.T) {
 	t.Parallel()
 	name := "empty_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	admin, err := pgxpool.New(t.Context(), templateDSN)
+	admin, err := pgxpool.New(t.Context(), maintenanceDSN())
 	require.NoError(t, err)
 	defer admin.Close()
 	_, err = admin.Exec(t.Context(), "CREATE DATABASE "+name+" TEMPLATE template0")
