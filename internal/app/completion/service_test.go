@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/hammadallauddin/switchyard/internal/app/access"
+	"github.com/hammadallauddin/switchyard/internal/app/provider"
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
 	"github.com/hammadallauddin/switchyard/internal/app/spending"
 	"github.com/hammadallauddin/switchyard/internal/domain/budget"
@@ -169,6 +170,38 @@ func TestChat_ReleasesOnUpstreamFailure(t *testing.T) {
 	assert.Equal(t, 502, events[0].Status)
 	assert.Equal(t, 2, events[0].FallbackCount)
 	assert.Zero(t, events[0].Cost)
+}
+
+func TestChat_RecordsTheStatusAFailureGivesTheClient(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		cancelled bool // the client went away before the route ended
+		err       error
+		want      int
+	}{
+		{"every entry failed", false, &routing.ExhaustedError{Attempts: []routing.Attempt{{}}}, 502},
+		{"the provider refused", false, &provider.Error{Provider: "primary", Status: 400}, 502},
+		{"the client went away", true, context.Canceled, 499},
+		{"anything else", false, errUpstream, 500},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			if tt.cancelled {
+				cancel()
+			}
+			defer cancel()
+			books := &ledger{}
+			_, err := newService(&fakeRouter{err: tt.err}, books).Chat(ctx, testCall())
+			require.ErrorIs(t, err, tt.err)
+			_, events := books.snapshot()
+			require.Len(t, events, 1)
+			assert.Equal(t, tt.want, events[0].Status)
+			assert.Zero(t, events[0].FallbackCount, "one attempt, no fallback")
+		})
+	}
 }
 
 func TestChat_WithoutACallerJustRoutes(t *testing.T) {

@@ -126,6 +126,21 @@ func TestReserve_SeedsFromSpendSourceWhenMissing(t *testing.T) {
 	assert.Equal(t, budget.Micros(50), counter.total(decemberKey), "seeded with 40, then 10 reserved")
 }
 
+// ledgerDown is a SpendSource that cannot answer.
+type ledgerDown struct{}
+
+func (ledgerDown) MonthToDate(context.Context, string, time.Time) (budget.Micros, error) {
+	return 0, errStoreDown
+}
+
+func TestReserve_RefusesWhenTheSpendSourceCannotSeed(t *testing.T) {
+	t.Parallel()
+	counter := newCounter()
+	_, err := newTracker(counter, ledgerDown{}, 1, december).Reserve(t.Context(), team, 100, 10)
+	require.ErrorIs(t, err, ErrBudgetUnavailable, "the month's spend is unknown, so nothing is left to spend")
+	assert.NotContains(t, counter.totals, decemberKey, "the counter is not seeded at zero, which would forgive the spend")
+}
+
 func TestReserve_DeniesWhenOverLimit(t *testing.T) {
 	t.Parallel()
 	counter := newCounter()
