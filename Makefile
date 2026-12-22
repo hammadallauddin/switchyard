@@ -14,11 +14,15 @@ RACE ?=
 # The image's name, and the most it may weigh, in MB.
 IMAGE        ?= switchyard
 IMAGE_MAX_MB ?= 30
+# sqlc, run in Docker so nobody needs it installed.
+SQLC_IMAGE ?= sqlc/sqlc:1.30.0
+# Packages with integration tests (//go:build integration).
+INTEGRATION_PKGS = $(sort $(dir $(shell grep -rl --include='*_test.go' '^//go:build integration' internal)))
 # Where the acceptance tests point: tests/acceptance/config/configuration-$(ENV).yaml.
 ENV            ?= local
 TAVERN_VERSION ?= 4.0.2
 
-.PHONY: help all fmt tidy docs lint build docker run \
+.PHONY: help all fmt tidy docs generate lint build docker run \
 	test test-integration test-e2e test-acceptance acceptance-coverage cover clean
 
 # ---- Everyday ---------------------------------------------------------------
@@ -41,6 +45,9 @@ docs: ## Generate api/openapi/switchyard.{yaml,json} from the swag comments in i
 	$(GO) tool swag init --quiet -d internal/infra/rest -g rest.go -o api/openapi --outputTypes json,yaml
 	mv api/openapi/swagger.json api/openapi/switchyard.json
 	mv api/openapi/swagger.yaml api/openapi/switchyard.yaml
+
+generate: ## Generate internal/infra/postgres/queries from resources/database (sqlc, in Docker).
+	MSYS_NO_PATHCONV=1 docker run --rm -v "$(CURDIR):/src" -w /src $(SQLC_IMAGE) generate
 
 lint: ## Run every linter, test files included.
 	golangci-lint run --build-tags=e2e,integration
@@ -67,7 +74,7 @@ test: ## Unit tests (not acceptance-coverage, its own step); coverage data in co
 
 test-integration: ## Integration tests (needs Docker); coverage data in coverage/integration.
 	@rm -rf coverage/integration && mkdir -p coverage/integration
-	$(GO) test $(RACE) -tags=integration -cover -coverpkg=./internal/... ./... -args -test.gocoverdir="$(CURDIR)/coverage/integration"
+	$(GO) test $(RACE) -tags=integration -cover -coverpkg=./internal/... $(addprefix ./,$(INTEGRATION_PKGS)) -args -test.gocoverdir="$(CURDIR)/coverage/integration"
 
 test-e2e: ## End-to-end spec: the real service against the mock provider.
 	$(GO) test -tags=e2e -count=1 ./cmd/service/
