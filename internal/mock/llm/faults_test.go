@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,4 +166,31 @@ func TestGeminiStatusName(t *testing.T) {
 	for status, want := range tests {
 		assert.Equal(t, want, geminiStatusName(status), status)
 	}
+}
+
+func TestFault_CutAfterChunks(t *testing.T) {
+	t.Parallel()
+	baseURL := startMock(t)
+	addFault(t, baseURL, Fault{CutAfterChunks: 2, Times: 1})
+
+	events, err := streamFrom(t, baseURL, "/v1/chat/completions", openAIBody(true))
+
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF, "the connection drops mid-stream")
+	assert.Len(t, events, 2)
+	assert.NotContains(t, events, doneMarker)
+}
+
+func TestFault_StatusBeforeStream(t *testing.T) {
+	t.Parallel()
+	baseURL := startMock(t)
+	addFault(t, baseURL, Fault{Status: http.StatusServiceUnavailable, Times: 1})
+
+	url := baseURL + geminiStreamPath
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, strings.NewReader(geminiBody()))
+	require.NoError(t, err)
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	_ = response.Body.Close()
+
+	assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
 }

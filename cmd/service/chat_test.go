@@ -15,6 +15,13 @@ import (
 	"github.com/hammadallauddin/switchyard/internal/mock/llm"
 )
 
+const (
+	// chatRequest is the smallest chat completion request.
+	chatRequest = `{"model":"anything","messages":[{"role":"user","content":"hi"}]}`
+	// streamRequest asks for the same answer as server-sent events.
+	streamRequest = `{"stream":true,"messages":[{"role":"user","content":"hi"}]}`
+)
+
 // TestE2E_ChatCompletion uses the service TestMain started, with the
 // shipped test profile, for a plain and a streamed answer.
 func TestE2E_ChatCompletion(t *testing.T) {

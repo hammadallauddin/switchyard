@@ -63,34 +63,6 @@ func requestCounts(t *testing.T, baseURL string) requestStats {
 	return stats
 }
 
-func TestGemini_GenerateContent(t *testing.T) {
-	t.Parallel()
-	baseURL := startMock(t)
-
-	response, err := geminiClient(t, baseURL).Chat(t.Context(), ask("gemini-3.6-flash"))
-
-	require.NoError(t, err)
-	assert.Equal(t, testReply, response.Content)
-	assert.Equal(t, "gemini-3.6-flash", response.Model)
-	assert.Equal(t, chat.FinishStop, response.FinishReason)
-	// prompt 12 chars and reply 19 chars, each ÷ 4 rounded up
-	assert.Equal(t, chat.Usage{PromptTokens: 3, CompletionTokens: 5}, response.Usage)
-}
-
-func TestOpenAI_ChatCompletions(t *testing.T) {
-	t.Parallel()
-	baseURL := startMock(t)
-
-	response, err := openAIClient(t, baseURL).Chat(t.Context(), ask("llama3.2"))
-
-	require.NoError(t, err)
-	assert.Equal(t, testReply, response.Content)
-	assert.Equal(t, "llama3.2", response.Model)
-	assert.Equal(t, chat.FinishStop, response.FinishReason)
-	assert.Equal(t, chat.Usage{PromptTokens: 3, CompletionTokens: 5}, response.Usage)
-	assert.NotEmpty(t, response.ID)
-}
-
 func TestRequests_CountsByModel(t *testing.T) {
 	t.Parallel()
 	baseURL := startMock(t)
@@ -128,7 +100,7 @@ func TestNewServer_DefaultReply(t *testing.T) {
 	assert.Equal(t, DefaultReply, NewServer(Config{}).config.Reply)
 }
 
-func TestHandler_RejectsBadRequests(t *testing.T) {
+func TestServer_RejectsBadRequests(t *testing.T) {
 	t.Parallel()
 	baseURL := startMock(t)
 	tests := []struct {

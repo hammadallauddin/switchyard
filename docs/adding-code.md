@@ -46,7 +46,7 @@ Imports point inward only: `cmd → infra / integrations → app → domain`.
    the service, and a stage in `tests/acceptance` for each response code the
    swag comment documents (`make acceptance-coverage` fails otherwise). A
    code no running service can be made to give goes in `notInAcceptance`
-   in `internal/infra/rest/acceptance_coverage_test.go`, with the reason.
+   in `internal/infra/rest/acceptance_test.go`, with the reason.
 
 ## A domain concept
 
@@ -92,8 +92,8 @@ same for the e2e tests. Add a resource in both:
    need it in `newServices`. If readiness depends on it, give
    `platform.NewHealth` a check that pings it.
 2. **`main_test.go`**: start it in `runE2E` step 1, as a container
-   (Testcontainers) or an in-process fake (`fake_<name>_test.go`), and
-   point the test profile at it.
+   (Testcontainers) or an in-process fake (a `start<Name>` helper in
+   `main_test.go`), and point the test profile at it.
 
 ## A config setting
 
@@ -126,3 +126,15 @@ When it does:
    leaves the package unwrapped.
 4. **Tests**: an integration test (build tag `integration`) against a real
    Postgres from Testcontainers, with the real migrations.
+
+## Naming
+
+- **Files** are named after what they hold: `chat_controller.go`, `router.go`.
+  A test file is named after the file it tests: `router.go` →
+  `router_test.go`. The e2e scenarios in `cmd/service` are named after the
+  feature: `chat_test.go`, `config_test.go`, and `main_test.go` is the harness.
+- **Tests** are `Test<Type>_<Behaviour>` for the type or function under test:
+  `TestChatController_BodyTooLarge`, `TestBreaker_OpensAfterNFailures`. E2e
+  tests are `TestE2E_<Behaviour>`.
+- **Folders** are packages: short, lowercase, one word, no stutter
+  (`routing.Router`, not `routing.RoutingService`).
