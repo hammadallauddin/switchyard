@@ -6,7 +6,20 @@ includes:
   - !include config/common.yaml
 
 stages:
-  - type: ref
-    id: openapi_spec
-  - type: ref
-    id: swagger_ui
+  - name: GET /openapi.yaml returns the spec
+    request:
+      url: "{base_url}/openapi.yaml"
+      method: GET
+      timeout: !int "{timeout}"
+    response:
+      status_code: 200
+
+  - name: GET /docs returns Swagger UI
+    request:
+      url: "{base_url}/docs"
+      method: GET
+      timeout: !int "{timeout}"
+    response:
+      status_code: 200
+      headers:
+        content-type: text/html; charset=utf-8

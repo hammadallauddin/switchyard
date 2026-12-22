@@ -16,11 +16,9 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// tavernStage is the part of a Tavern stage that names the endpoint it calls:
-// either inline (request) or by reference to a shared stage (type: ref, id).
+// tavernStage is the part of a Tavern stage that names the endpoint it calls
+// and the status it expects.
 type tavernStage struct {
-	ID      string `yaml:"id"`
-	Type    string `yaml:"type"`
 	Request struct {
 		URL    string `yaml:"url"`
 		Method string `yaml:"method"`
@@ -95,16 +93,9 @@ func documentedResponses(t *testing.T) []string {
 }
 
 // expectedResponses returns each "METHOD /path status" the acceptance tests in
-// dir expect, following references to the shared stages in config/common.yaml.
+// dir expect. Each test file holds its own requests and responses.
 func expectedResponses(t *testing.T, dir string) map[string]bool {
 	t.Helper()
-	shared := map[string]tavernStage{}
-	for _, doc := range readTavern(t, filepath.Join(dir, "config", "common.yaml")) {
-		for _, stage := range doc.Stages {
-			shared[stage.ID] = stage
-		}
-	}
-
 	files, err := filepath.Glob(filepath.Join(dir, "test_*.tavern.yaml"))
 	require.NoError(t, err)
 	require.NotEmpty(t, files, "no acceptance tests found in %s", dir)
@@ -113,11 +104,6 @@ func expectedResponses(t *testing.T, dir string) map[string]bool {
 	for _, file := range files {
 		for _, doc := range readTavern(t, file) {
 			for _, stage := range doc.Stages {
-				if stage.Type == "ref" {
-					ref, ok := shared[stage.ID]
-					require.True(t, ok, "%s: no shared stage with id %q", file, stage.ID)
-					stage = ref
-				}
 				path := strings.TrimPrefix(stage.Request.URL, "{base_url}")
 				status := strconv.Itoa(stage.Response.StatusCode)
 				expected[strings.ToUpper(stage.Request.Method)+" "+path+" "+status] = true
