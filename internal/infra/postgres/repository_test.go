@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"sync"
@@ -102,6 +103,14 @@ func newKey(t *testing.T, teamID string, expiresAt time.Time) *tenancy.APIKey {
 	return key
 }
 
+// migrationCount is how many migrations the binary carries.
+func migrationCount(t *testing.T) int {
+	t.Helper()
+	files, err := fs.Glob(database.Migrations(), "*.sql")
+	require.NoError(t, err)
+	return len(files)
+}
+
 // auditActions lists the audit log's actions, oldest first.
 func auditActions(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
@@ -129,7 +138,7 @@ func TestMigratePostgres_RunsOnlyNewMigrations(t *testing.T) {
 	var version int64
 	require.NoError(t, pool.QueryRow(t.Context(),
 		"SELECT max(version_id) FROM migrations WHERE is_applied").Scan(&version))
-	assert.Equal(t, int64(1), version)
+	assert.Equal(t, int64(migrationCount(t)), version)
 }
 
 // TestMigratePostgres_ReplicasStartingTogether: replicas starting at once
@@ -168,7 +177,7 @@ func TestMigratePostgres_ReplicasStartingTogether(t *testing.T) {
 	for _, n := range applied {
 		total += n
 	}
-	assert.Equal(t, 1, total, "the one migration ran once")
+	assert.Equal(t, migrationCount(t), total, "each migration ran once")
 }
 
 func TestOpenPostgres_UnreachableServer(t *testing.T) {

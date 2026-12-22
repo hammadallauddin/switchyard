@@ -28,6 +28,22 @@ type AuditEvent struct {
 	OccurredAt time.Time
 }
 
+type DailySpendTotal struct {
+	TeamID           string
+	Day              time.Time
+	Model            string
+	PromptTokens     int64
+	CompletionTokens int64
+	CostMicros       int64
+	Requests         int64
+}
+
+type KeyActivity struct {
+	KeyID      string
+	TeamID     string
+	LastUsedAt time.Time
+}
+
 type OutboxMessage struct {
 	ID          int64
 	Topic       string
@@ -47,4 +63,24 @@ type Team struct {
 	BudgetMicros   int64
 	CreatedAt      time.Time
 	ArchivedAt     *time.Time
+}
+
+type UsageEvent struct {
+	EventID          string
+	RequestID        string
+	TeamID           string
+	KeyID            string
+	Provider         string
+	Model            string
+	PromptTokens     int32
+	CompletionTokens int32
+	ReasoningTokens  int32
+	CostMicros       int64
+	UsageEstimated   bool
+	Status           int16
+	LatencyMs        int32
+	FallbackCount    int32
+	Streamed         bool
+	OccurredAt       time.Time
+	RecordedAt       time.Time
 }

@@ -24,6 +24,8 @@ sql:
               pointer: true
           - db_type: timestamptz
             go_type: time.Time
+          - db_type: date
+            go_type: time.Time
           - db_type: timestamptz
             nullable: true
             go_type:
