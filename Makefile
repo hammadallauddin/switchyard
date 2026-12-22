@@ -19,7 +19,7 @@ ENV            ?= local
 TAVERN_VERSION ?= 4.0.2
 
 .PHONY: help all fmt tidy docs lint build docker run \
-	test test-integration test-e2e test-acceptance cover clean
+	test test-integration test-e2e test-acceptance acceptance-coverage cover clean
 
 # ---- Everyday ---------------------------------------------------------------
 
@@ -77,6 +77,9 @@ test-acceptance: ## YAML acceptance tests (pytest + Tavern, in Docker) against a
 		-v "$(CURDIR)/tests/acceptance:/acceptance:ro" -w /acceptance python:3.13-slim sh -c \
 		'pip install -q --root-user-action=ignore tavern==$(TAVERN_VERSION) && \
 		pytest -p no:cacheprovider -v --tavern-global-cfg config/configuration-$(ENV).yaml'
+
+acceptance-coverage: ## Check, without running them, that the acceptance tests expect every documented response.
+	$(GO) test -count=1 -run TestAcceptance_CoversEveryDocumentedResponse -v ./internal/infra/rest/
 
 cover: ## Merge the coverage data; fail under COVER_MIN percent.
 	$(GO) tool covdata textfmt -o coverage/coverage.out \

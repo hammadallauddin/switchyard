@@ -43,8 +43,10 @@ Imports point inward only: `cmd → infra / integrations → app → domain`.
    `.json`. Never edit those by hand. The spec test fails if a route has no
    swag comment.
 5. **Tests**: a handler test in `<area>_controller_test.go` with a fake of
-   the service, and a stage in `tests/acceptance` if a client would notice
-   the endpoint.
+   the service, and a stage in `tests/acceptance` for each response code the
+   swag comment documents (`make acceptance-coverage` fails otherwise). A
+   code no running service can be made to give goes in `notInAcceptance`
+   in `internal/infra/rest/acceptance_coverage_test.go`, with the reason.
 
 ## A domain concept
 

@@ -151,6 +151,7 @@ Secrets (provider API keys, later database passwords) never go in config files, 
 | Integration | `make test-integration` | yes |
 | End to end (the service against the mock provider) | `make test-e2e` | no |
 | Acceptance (YAML, pytest + Tavern) against a running service | `make test-acceptance ENV=local` | yes |
+| Acceptance coverage: every documented response code has an acceptance test (nothing runs) | `make acceptance-coverage` | no |
 | Coverage (fails under 80%) | `make cover` | no |
 | Everything a PR needs (all of the above that don't need Docker) | `make all` | no |
 | Unit tests with the race detector, in a container | `docker build --target tests .` | yes |
