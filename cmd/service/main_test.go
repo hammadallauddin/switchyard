@@ -533,6 +533,7 @@ func TestE2E_RejectsBadConfig(t *testing.T) {
 		"bad delay":       {args: configFile("server:\n  shutdown_delay: -1s\n"), wantErr: "server.shutdown_delay"},
 		"no port":         {args: configFile("server:\n  drain_timeout: 1s\n"), wantErr: "server.port"},
 		"port too high":   {args: configFile("server:\n  port: 70000\n"), wantErr: "server.port"},
+		"bad proxy CIDR":  {args: configFile("server:\n  trusted_proxies: [edge]\n"), wantErr: "server.trusted_proxies"},
 		"no name":         {args: configFile("server:\n  port: 8080\n"), wantErr: "service.name"},
 		"no model chain":  {args: configFile("service:\n  name: x\nserver:\n  port: 8080\n"), wantErr: "model: "},
 		"bad level":       {args: configFile(valid + "log:\n  level: loud\n"), wantErr: "log.level"},

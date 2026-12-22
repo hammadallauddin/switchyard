@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/netip"
 	"time"
 
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
@@ -42,6 +43,7 @@ const (
 )
 
 var (
+	errInvalidCIDR     = errors.New("is not a CIDR, like 10.0.0.0/8")
 	errInvalidPort     = errors.New("server.port must be between 1 and 65535")
 	errNegativeDrain   = errors.New("server.drain_timeout must not be negative")
 	errNegativeHeader  = errors.New("server.read_header_timeout must not be negative")
@@ -138,6 +140,20 @@ type serverConfig struct {
 	IdleTimeout       time.Duration `yaml:"idle_timeout"`        // zero uses defaultIdleTimeout
 	ShutdownDelay     time.Duration `yaml:"shutdown_delay"`      // not ready, still serving, before the drain
 	DrainTimeout      time.Duration `yaml:"drain_timeout"`       // zero uses defaultDrainTimeout
+	// TrustedProxies are the CIDRs of proxies in front of the service (the
+	// nginx edge); from them, X-Real-IP names the client. Empty: none.
+	TrustedProxies []string `yaml:"trusted_proxies"`
+}
+
+// trustedProxies parses TrustedProxies; validate has checked them.
+func (s serverConfig) trustedProxies() []netip.Prefix {
+	prefixes := make([]netip.Prefix, 0, len(s.TrustedProxies))
+	for _, cidr := range s.TrustedProxies {
+		if prefix, err := netip.ParsePrefix(cidr); err == nil {
+			prefixes = append(prefixes, prefix.Masked())
+		}
+	}
+	return prefixes
 }
 
 // providerConfig is one provider instance. The key is read from the
@@ -361,6 +377,11 @@ func (s serverConfig) validate() []error {
 	for _, setting := range negative {
 		if setting.value < 0 {
 			errs = append(errs, setting.err)
+		}
+	}
+	for _, cidr := range s.TrustedProxies {
+		if _, err := netip.ParsePrefix(cidr); err != nil {
+			errs = append(errs, fmt.Errorf("server.trusted_proxies %q: %w", cidr, errInvalidCIDR))
 		}
 	}
 	return errs

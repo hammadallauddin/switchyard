@@ -88,8 +88,10 @@ services:
       VALKEY_PASSWORD_FILE: /run/secrets/valkey_password
     env_file: ../.env # GEMINI_API_KEY
     secrets: [database_url, admin_token, valkey_password]
-    ports:
-      - "8080:8080"
+    # Two replicas share each team's rate limit and budget through Valkey;
+    # only the edge is published.
+    deploy:
+      replicas: 2
     depends_on:
       postgres: { condition: service_healthy }
       kafka: { condition: service_healthy }
@@ -102,6 +104,35 @@ services:
     cpus: 1
     # The image is distroless (no shell for a healthcheck); readiness is
     # GET /ready, which also checks the database.
+
+  edge:
+    image: nginx:1.30-alpine-slim
+    user: nginx
+    entrypoint: [nginx, -g, "daemon off;", -c, /etc/nginx/edge.conf]
+    volumes:
+      - ./nginx/edge.conf:/etc/nginx/edge.conf:ro
+    ports:
+      - "8080:8080"
+    depends_on: [switchyard]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8080/health]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    cpus: 0.5
+
+# A fixed subnet, so the service can trust X-Real-IP from the edge
+# (server.trusted_proxies in configuration-local.yaml).
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.89.0/24
 
 secrets:
   postgres_password: { file: secrets/postgres_password }

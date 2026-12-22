@@ -407,7 +407,7 @@ func newID() string {
 func newServer(cfg serverConfig, handler http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              ":" + strconv.Itoa(cfg.Port),
-		Handler:           handler,
+		Handler:           platform.RealIP(cfg.trustedProxies(), handler),
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 		IdleTimeout:       cfg.IdleTimeout,
 	}

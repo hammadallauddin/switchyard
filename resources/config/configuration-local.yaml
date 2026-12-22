@@ -22,6 +22,9 @@ log:
 server:
   # Port to serve on inside the container.
   port: 8080
+  # The nginx edge's network (deploy/compose.yaml): from there, X-Real-IP
+  # names the client, for the admin lockout and the access log.
+  trusted_proxies: [172.30.89.0/24]
   # How long a client may take to send its request headers.
   read_header_timeout: 5s
   # How long a keep-alive connection may stay idle before it is closed.
@@ -69,6 +72,8 @@ controlplane:
   # Reload the gateway's team keys at least this often; a change event from
   # Kafka reloads them at once.
   keys_poll_interval: 30s
+  # Replicas sharing each team's budget while Valkey is down (deploy/compose.yaml runs 2).
+  gateway_replicas: 2
   # Bad admin tokens a client IP may send per minute before it is locked
   # out (default 5). Raised here because the acceptance suite checks a 401
   # on every admin route; keep the default anywhere reachable by others.
