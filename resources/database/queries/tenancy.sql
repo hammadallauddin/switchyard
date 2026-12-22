@@ -56,6 +56,27 @@ FROM api_keys
 WHERE team_id = $1
 ORDER BY created_at, id;
 
+-- name: ActiveCredentials :many
+-- Every key the gateway may accept, with its team: not revoked, not expired
+-- (by the database clock; the snapshot checks again at request time), of a
+-- team not archived. Read whole into the gateway's access
+-- snapshot, so a sequential scan of api_keys is the right plan; teams are
+-- joined by their primary key.
+SELECT
+    api_keys.id AS key_id,
+    api_keys.key_hash,
+    api_keys.expires_at,
+    teams.id AS team_id,
+    teams.slug,
+    teams.rate_limit_rps,
+    teams.rate_limit_burst,
+    teams.budget_micros
+FROM api_keys
+JOIN teams ON teams.id = api_keys.team_id
+WHERE api_keys.revoked_at IS NULL
+  AND (api_keys.expires_at IS NULL OR api_keys.expires_at > now())
+  AND teams.archived_at IS NULL;
+
 -- name: InsertAuditEvent :exec
 -- Records an admin action.
 INSERT INTO audit_events (actor, action, team_id, subject_id, occurred_at) VALUES ($1, $2, $3, $4, $5);

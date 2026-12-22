@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/hammadallauddin/switchyard/internal/app/access"
 	"github.com/hammadallauddin/switchyard/internal/app/admin"
 	"github.com/hammadallauddin/switchyard/internal/domain/tenancy"
 	"github.com/hammadallauddin/switchyard/internal/infra/postgres/queries"
@@ -30,6 +31,7 @@ const (
 var (
 	_ admin.TeamRepository = (*Repository)(nil)
 	_ admin.KeyRepository  = (*Repository)(nil)
+	_ access.Loader        = (*Repository)(nil)
 )
 
 // Repository stores teams and keys. It is safe for concurrent use.
@@ -167,6 +169,26 @@ func (r *Repository) Keys(ctx context.Context, teamID string) ([]*tenancy.APIKey
 		keys = append(keys, toKey(row))
 	}
 	return keys, nil
+}
+
+// Credentials reads every active key with its team, for the gateway's
+// access snapshot.
+func (r *Repository) Credentials(ctx context.Context) ([]access.Credential, error) {
+	rows, err := queries.New(r.pool).ActiveCredentials(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load active credentials: %w", err)
+	}
+	credentials := make([]access.Credential, 0, len(rows))
+	for _, row := range rows {
+		credentials = append(credentials, access.Credential{
+			KeyID: row.KeyID, KeyHash: row.KeyHash, ExpiresAt: row.ExpiresAt,
+			Team: access.Team{
+				ID: row.TeamID, Slug: row.Slug, BudgetMicros: row.BudgetMicros,
+				Limits: tenancy.Limits{RPS: int(row.RateLimitRps), Burst: int(row.RateLimitBurst)},
+			},
+		})
+	}
+	return credentials, nil
 }
 
 // authFailedAction is the audit action of a rejected admin token.

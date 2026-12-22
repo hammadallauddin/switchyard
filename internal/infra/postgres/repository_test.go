@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
+	"github.com/hammadallauddin/switchyard/internal/app/access"
 	"github.com/hammadallauddin/switchyard/internal/app/admin"
 	"github.com/hammadallauddin/switchyard/internal/domain/tenancy"
 	"github.com/hammadallauddin/switchyard/internal/platform"
@@ -264,4 +265,35 @@ func TestRepository_ConcurrentUpdatesDoNotLoseWrites(t *testing.T) {
 	loaded, err := repo.Team(t.Context(), team.ID())
 	require.NoError(t, err)
 	assert.Equal(t, int64(1_000+writers), loaded.BudgetMicros(), "row locks serialise the updates")
+}
+
+func TestRepository_CredentialsAreOnlyActiveKeys(t *testing.T) {
+	t.Parallel()
+	repo := NewRepository(newPool(t))
+	ctx := t.Context()
+	active, archived := newTeam(t, "active"), newTeam(t, "archived")
+	require.NoError(t, repo.AddTeam(ctx, active, "admin"))
+	require.NoError(t, repo.AddTeam(ctx, archived, "admin"))
+
+	valid := newKey(t, active.ID(), time.Time{})
+	revoked := newKey(t, active.ID(), time.Time{})
+	ofArchived := newKey(t, archived.ID(), time.Time{})
+	expired := tenancy.RehydrateKey(tenancy.KeyState{ // expired by the database clock
+		ID: uuid.NewString(), TeamID: active.ID(), Name: "old", Hash: tenancy.HashKey("sk-sy-old"),
+		Prefix: "sk-sy-old", CreatedAt: time.Now().Add(-2 * time.Hour), ExpiresAt: time.Now().Add(-time.Hour),
+	})
+	for _, key := range []*tenancy.APIKey{valid, revoked, ofArchived, expired} {
+		require.NoError(t, repo.AddKey(ctx, key, "admin"))
+	}
+	_, err := repo.UpdateKey(ctx, revoked.ID(), "admin", func(key *tenancy.APIKey) error { return key.Revoke(testNow) })
+	require.NoError(t, err)
+	_, err = repo.UpdateTeam(ctx, archived.ID(), "admin", func(team *tenancy.Team) error { return team.Archive(testNow) })
+	require.NoError(t, err)
+
+	credentials, err := repo.Credentials(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []access.Credential{{
+		KeyID: valid.ID(), KeyHash: valid.Hash(),
+		Team: access.Team{ID: active.ID(), Slug: "active", Limits: tenancy.Limits{RPS: 20, Burst: 40}, BudgetMicros: 1_000},
+	}}, credentials)
 }
