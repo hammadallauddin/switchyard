@@ -270,6 +270,75 @@ definitions:
         example: 0193f1c2-7b1e-7cc0-9a3e-1f2d3c4b5a69
         type: string
     type: object
+  KeyActivity:
+    properties:
+      key_id:
+        example: 0193f1c2-8c2f-7dd1-8b4f-2e3d4c5b6a70
+        type: string
+      last_used_at:
+        type: string
+      team_id:
+        example: 0193f1c2-7b1e-7cc0-9a3e-1f2d3c4b5a69
+        type: string
+    type: object
+  KeyActivityList:
+    properties:
+      data:
+        items:
+          $ref: '#/definitions/KeyActivity'
+        type: array
+    type: object
+  MonthSpend:
+    properties:
+      cost_micros:
+        description: micro-dollars
+        example: 1250000
+        type: integer
+      month:
+        example: 2026-12
+        type: string
+      team_id:
+        example: 0193f1c2-7b1e-7cc0-9a3e-1f2d3c4b5a69
+        type: string
+    type: object
+  SpendReport:
+    properties:
+      data:
+        description: ordered by group
+        items:
+          $ref: '#/definitions/SpendTotal'
+        type: array
+      from:
+        example: "2026-12-01"
+        type: string
+      group_by:
+        example: team
+        type: string
+      to:
+        example: "2026-12-31"
+        type: string
+    type: object
+  SpendTotal:
+    properties:
+      completion_tokens:
+        example: 3400
+        type: integer
+      cost_micros:
+        description: micro-dollars
+        example: 1250000
+        type: integer
+      group:
+        description: The team ID, the model (empty for calls every attempt failed)
+          or the day (YYYY-MM-DD).
+        example: 0193f1c2-7b1e-7cc0-9a3e-1f2d3c4b5a69
+        type: string
+      prompt_tokens:
+        example: 12000
+        type: integer
+      requests:
+        example: 42
+        type: integer
+    type: object
   Team:
     properties:
       archived_at:
@@ -376,6 +445,119 @@ paths:
       summary: Revoke an API key
       tags:
       - admin
+  /admin/v1/keys/last-used:
+    get:
+      description: Every key that has made a call, most recently used first.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/KeyActivityList'
+        "401":
+          description: missing or wrong admin token
+          schema:
+            $ref: '#/definitions/ErrorResponse'
+        "429":
+          description: too many failed logins from this IP
+          schema:
+            $ref: '#/definitions/ErrorResponse'
+      security:
+      - AdminToken: []
+      summary: When each key was last used
+      tags:
+      - reports
+  /admin/v1/reports/spend:
+    get:
+      description: Totals per team, model or day over whole UTC days, both ends included,
+        at most 366.
+      parameters:
+      - description: first day, YYYY-MM-DD
+        in: query
+        name: from
+        required: true
+        type: string
+      - description: last day, YYYY-MM-DD
+        in: query
+        name: to
+        required: true
+        type: string
+      - description: what to total by
+        enum:
+        - team
+        - model
+        - day
+        in: query
+        name: group_by
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/SpendReport'
+        "400":
+          description: missing or malformed dates, a bad period or group_by
+          schema:
+            $ref: '#/definitions/ErrorResponse'
+        "401":
+          description: missing or wrong admin token
+          schema:
+            $ref: '#/definitions/ErrorResponse'
+        "429":
+          description: too many failed logins from this IP
+          schema:
+            $ref: '#/definitions/ErrorResponse'
+      security:
+      - AdminToken: []
+      summary: Spend over a period
+      tags:
+      - reports
+  /admin/v1/spend/month-to-date:
+    get:
+      description: What the team spent in a calendar month (UTC), as the ledger has
+        recorded it.
+      parameters:
+      - description: team ID
+        in: query
+        name: team
+        required: true
+        type: string
+      - description: YYYY-MM; this month when left out
+        in: query
+        name: month
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/MonthSpend'
+        "400":
+          description: missing or malformed team or month
+          schema:
+            $ref: '#/definitions/ErrorResponse'
+        "401":
+          description: missing or wrong admin token
+          schema:
+            $ref: '#/definitions/ErrorResponse'
+        "404":
+          description: no such team
+          schema:
+            $ref: '#/definitions/ErrorResponse'
+        "429":
+          description: too many failed logins from this IP
+          schema:
+            $ref: '#/definitions/ErrorResponse'
+      security:
+      - AdminToken: []
+      summary: A team's spend this month
+      tags:
+      - reports
   /admin/v1/teams:
     get:
       produces:

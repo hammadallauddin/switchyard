@@ -11,6 +11,43 @@
     },
     "basePath": "/",
     "paths": {
+        "/admin/v1/keys/last-used": {
+            "get": {
+                "security": [
+                    {
+                        "AdminToken": []
+                    }
+                ],
+                "description": "Every key that has made a call, most recently used first.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "reports"
+                ],
+                "summary": "When each key was last used",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/KeyActivityList"
+                        }
+                    },
+                    "401": {
+                        "description": "missing or wrong admin token",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "too many failed logins from this IP",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/admin/v1/keys/{id}/revoke": {
             "post": {
                 "security": [
@@ -55,6 +92,141 @@
                     },
                     "409": {
                         "description": "key is already revoked",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "too many failed logins from this IP",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/admin/v1/reports/spend": {
+            "get": {
+                "security": [
+                    {
+                        "AdminToken": []
+                    }
+                ],
+                "description": "Totals per team, model or day over whole UTC days, both ends included, at most 366.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "reports"
+                ],
+                "summary": "Spend over a period",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "first day, YYYY-MM-DD",
+                        "name": "from",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "last day, YYYY-MM-DD",
+                        "name": "to",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "enum": [
+                            "team",
+                            "model",
+                            "day"
+                        ],
+                        "type": "string",
+                        "description": "what to total by",
+                        "name": "group_by",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/SpendReport"
+                        }
+                    },
+                    "400": {
+                        "description": "missing or malformed dates, a bad period or group_by",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "missing or wrong admin token",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "too many failed logins from this IP",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/admin/v1/spend/month-to-date": {
+            "get": {
+                "security": [
+                    {
+                        "AdminToken": []
+                    }
+                ],
+                "description": "What the team spent in a calendar month (UTC), as the ledger has recorded it.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "reports"
+                ],
+                "summary": "A team's spend this month",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "team ID",
+                        "name": "team",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "YYYY-MM; this month when left out",
+                        "name": "month",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/MonthSpend"
+                        }
+                    },
+                    "400": {
+                        "description": "missing or malformed team or month",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "missing or wrong admin token",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "no such team",
                         "schema": {
                             "$ref": "#/definitions/ErrorResponse"
                         }
@@ -1010,6 +1182,102 @@
                 "team_id": {
                     "type": "string",
                     "example": "0193f1c2-7b1e-7cc0-9a3e-1f2d3c4b5a69"
+                }
+            }
+        },
+        "KeyActivity": {
+            "type": "object",
+            "properties": {
+                "key_id": {
+                    "type": "string",
+                    "example": "0193f1c2-8c2f-7dd1-8b4f-2e3d4c5b6a70"
+                },
+                "last_used_at": {
+                    "type": "string"
+                },
+                "team_id": {
+                    "type": "string",
+                    "example": "0193f1c2-7b1e-7cc0-9a3e-1f2d3c4b5a69"
+                }
+            }
+        },
+        "KeyActivityList": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/KeyActivity"
+                    }
+                }
+            }
+        },
+        "MonthSpend": {
+            "type": "object",
+            "properties": {
+                "cost_micros": {
+                    "description": "micro-dollars",
+                    "type": "integer",
+                    "example": 1250000
+                },
+                "month": {
+                    "type": "string",
+                    "example": "2026-12"
+                },
+                "team_id": {
+                    "type": "string",
+                    "example": "0193f1c2-7b1e-7cc0-9a3e-1f2d3c4b5a69"
+                }
+            }
+        },
+        "SpendReport": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "description": "ordered by group",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/SpendTotal"
+                    }
+                },
+                "from": {
+                    "type": "string",
+                    "example": "2026-12-01"
+                },
+                "group_by": {
+                    "type": "string",
+                    "example": "team"
+                },
+                "to": {
+                    "type": "string",
+                    "example": "2026-12-31"
+                }
+            }
+        },
+        "SpendTotal": {
+            "type": "object",
+            "properties": {
+                "completion_tokens": {
+                    "type": "integer",
+                    "example": 3400
+                },
+                "cost_micros": {
+                    "description": "micro-dollars",
+                    "type": "integer",
+                    "example": 1250000
+                },
+                "group": {
+                    "description": "The team ID, the model (empty for calls every attempt failed) or the day (YYYY-MM-DD).",
+                    "type": "string",
+                    "example": "0193f1c2-7b1e-7cc0-9a3e-1f2d3c4b5a69"
+                },
+                "prompt_tokens": {
+                    "type": "integer",
+                    "example": 12000
+                },
+                "requests": {
+                    "type": "integer",
+                    "example": 42
                 }
             }
         },

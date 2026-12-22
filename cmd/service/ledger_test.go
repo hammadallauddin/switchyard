@@ -5,6 +5,7 @@ package main_test
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,11 +32,12 @@ func ledgerOf(t *testing.T, teamID string) ledgerRows {
 	return rows
 }
 
-// TestE2E_EachCallIsRecordedInTheLedger: every call's usage event, whole or
-// streamed, is read from Kafka into the ledger: one row per event, with the
-// cost the event carried, added once to the team's daily totals, and the
-// key's last use recorded.
-func TestE2E_EachCallIsRecordedInTheLedger(t *testing.T) {
+// TestE2E_EachCallIsRecordedInTheLedgerAndReported: every call's usage
+// event, whole or streamed, is read from Kafka into the ledger: one row per
+// event, with the cost the event carried, added once to the team's daily
+// totals, and the key's last use recorded. The admin API's spend reports
+// show the same totals.
+func TestE2E_EachCallIsRecordedInTheLedgerAndReported(t *testing.T) {
 	t.Parallel()
 	teamID, key := newTeamKey(t, `"rps":100,"burst":100,"budget_micros":1000000`)
 	whole := doAs(t, key, http.MethodPost, serviceURL+"/v1/chat/completions", chatRequest)
@@ -64,4 +66,34 @@ func TestE2E_EachCallIsRecordedInTheLedger(t *testing.T) {
 		"SELECT team_id FROM key_activities WHERE key_id = $1", events[whole.header.Get("X-Request-ID")]["key_id"]).
 		Scan(&keyTeam))
 	assert.Equal(t, teamID, keyTeam)
+
+	month := time.Now().UTC().Format("2006-01")
+	status, spend := adminDo(t, http.MethodGet, "/admin/v1/spend/month-to-date?team="+teamID+"&month="+month, "")
+	require.Equal(t, http.StatusOK, status, spend)
+	assert.InDelta(t, charged, spend["cost_micros"], 0)
+
+	today := time.Now().UTC().Format(time.DateOnly)
+	status, report := adminDo(t, http.MethodGet, "/admin/v1/reports/spend?group_by=team&from="+today+"&to="+today, "")
+	require.Equal(t, http.StatusOK, status, report)
+	assert.Contains(t, report["data"], map[string]any{
+		"group": teamID, "requests": 2.0, "cost_micros": float64(charged),
+		"prompt_tokens": sumOf(events, "prompt_tokens"), "completion_tokens": sumOf(events, "completion_tokens"),
+	})
+
+	status, keys := adminDo(t, http.MethodGet, "/admin/v1/keys/last-used", "")
+	require.Equal(t, http.StatusOK, status, keys)
+	var listed bool
+	for _, key := range keys["data"].([]any) {
+		listed = listed || key.(map[string]any)["team_id"] == teamID
+	}
+	assert.True(t, listed, "the team's key is listed")
+}
+
+// sumOf adds up a numeric field of every event.
+func sumOf(events map[string]map[string]any, field string) float64 {
+	var sum float64
+	for _, event := range events {
+		sum += event[field].(float64)
+	}
+	return sum
 }

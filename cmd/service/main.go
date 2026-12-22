@@ -313,6 +313,8 @@ type services struct {
 	// each team's budget, publishing a usage event per call.
 	completions *completion.Service
 	usage       *usagefeed.Publisher
+	// ledger holds every call's usage and the spend totals reports read.
+	ledger *postgres.Ledger
 	// usageConsumer records each usage event in the ledger; retention
 	// deletes the ledger's old raw events.
 	usageConsumer *usagefeed.Consumer
@@ -355,9 +357,9 @@ func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(st
 		Replicas: cfg.ControlPlane.GatewayReplicas, Now: time.Now,
 	}, logger)
 	svc.usage = usagefeed.New(res.kafka, logger)
-	ledger := postgres.NewLedger(res.pool, time.Now)
-	svc.usageConsumer = usagefeed.NewConsumer(res.ledgerFeed, ledger, usagefeed.ConsumerOptions{}, logger)
-	svc.retention = retention.New(ledger, retention.Options{
+	svc.ledger = postgres.NewLedger(res.pool, time.Now)
+	svc.usageConsumer = usagefeed.NewConsumer(res.ledgerFeed, svc.ledger, usagefeed.ConsumerOptions{}, logger)
+	svc.retention = retention.New(svc.ledger, retention.Options{
 		Keep: cfg.Ledger.Retention.Keep, Every: cfg.Ledger.Retention.Every, BatchSize: cfg.Ledger.Retention.BatchSize,
 	}, logger)
 	svc.completions = completion.New(svc.router, svc.route, tracker, svc.usage, time.Now, newID)
@@ -395,6 +397,7 @@ func (s services) controllers(health *platform.Health, logger *slog.Logger) rest
 	}
 	if s.admin != nil {
 		controllers.Admin = rest.NewAdminController(s.admin, s.adminAuth, time.Now, logger)
+		controllers.Ledger = rest.NewLedgerController(s.ledger, s.admin, time.Now, logger)
 		controllers.Keys = rest.NewKeyAuth(s.keys, time.Now)
 		controllers.Limits = rest.NewRateLimit(s.limiter, logger)
 	}
