@@ -79,8 +79,9 @@ test-integration: ## Integration tests (needs Docker); coverage data in coverage
 test-e2e: ## End-to-end spec: the real service against the mock provider.
 	$(GO) test -tags=e2e -count=1 ./cmd/service/
 
-test-acceptance: ## YAML acceptance tests (pytest + Tavern, in Docker) against a running service: ENV=local.
+test-acceptance: ## YAML acceptance tests (pytest + Tavern, in Docker) against a running service: ENV=local; needs SWITCHYARD_ADMIN_TOKEN.
 	MSYS_NO_PATHCONV=1 docker run --rm --add-host=host.docker.internal:host-gateway \
+		-e SWITCHYARD_ADMIN_TOKEN -e ACCEPTANCE_RUN_ID=$$(date +%s) \
 		-v "$(CURDIR)/tests/acceptance:/acceptance:ro" -w /acceptance python:3.13-slim sh -c \
 		'pip install -q --root-user-action=ignore tavern==$(TAVERN_VERSION) && \
 		pytest -p no:cacheprovider -v --tavern-global-cfg config/configuration-$(ENV).yaml'

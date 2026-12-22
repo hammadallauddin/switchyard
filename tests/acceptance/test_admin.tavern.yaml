@@ -1,0 +1,405 @@
+# The admin API: teams and their API keys, behind the admin token.
+# Needs SWITCHYARD_ADMIN_TOKEN (the service's admin token) and
+# ACCEPTANCE_RUN_ID (makes this run's team slug unique); make test-acceptance
+# sets both. The 429 lockout is not triggered here: it would lock this
+# runner out for a minute (see notInAcceptance in acceptance_test.go).
+---
+test_name: An operator manages a team and its keys
+
+includes:
+  - !include config/common.yaml
+
+stages:
+  - name: POST /admin/v1/teams refuses an invalid team
+    request:
+      url: "{base_url}/admin/v1/teams"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: &admin
+        Authorization: "Bearer {tavern.env_vars.SWITCHYARD_ADMIN_TOKEN}"
+      json: { slug: "Not A Slug", name: "", rps: 0, burst: 0, budget_micros: -1 }
+    response:
+      status_code: 400
+      json:
+        error: { type: invalid_request_error, code: invalid_request, message: !anystr }
+
+  - name: POST /admin/v1/teams creates a team
+    request:
+      url: "{base_url}/admin/v1/teams"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *admin
+      json: &team
+        slug: "acc-{tavern.env_vars.ACCEPTANCE_RUN_ID}"
+        name: Acceptance team
+        rps: 20
+        burst: 40
+        budget_micros: 300000000
+    response:
+      status_code: 201
+      json:
+        id: !anystr
+        slug: "acc-{tavern.env_vars.ACCEPTANCE_RUN_ID}"
+        name: Acceptance team
+        rps: 20
+        burst: 40
+        budget_micros: 300000000
+        created_at: !anystr
+      save:
+        json:
+          team_id: id
+
+  - name: POST /admin/v1/teams refuses a taken slug
+    request:
+      url: "{base_url}/admin/v1/teams"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *admin
+      json: *team
+    response:
+      status_code: 409
+      json:
+        error: { type: invalid_request_error, code: conflict, message: !anystr }
+
+  - name: GET /admin/v1/teams lists teams
+    request:
+      url: "{base_url}/admin/v1/teams"
+      method: GET
+      timeout: !int "{timeout}"
+      headers: *admin
+    response:
+      status_code: 200
+      json:
+        data: !anylist
+
+  - name: GET /admin/v1/teams/{team_id} returns the team
+    request:
+      url: "{base_url}/admin/v1/teams/{team_id}"
+      method: GET
+      timeout: !int "{timeout}"
+      headers: *admin
+    response:
+      status_code: 200
+      json:
+        id: "{team_id}"
+        slug: "acc-{tavern.env_vars.ACCEPTANCE_RUN_ID}"
+        name: Acceptance team
+        rps: 20
+        burst: 40
+        budget_micros: 300000000
+        created_at: !anystr
+
+  - name: PATCH /admin/v1/teams/{team_id} refuses rps without burst
+    request:
+      url: "{base_url}/admin/v1/teams/{team_id}"
+      method: PATCH
+      timeout: !int "{timeout}"
+      headers: *admin
+      json: { rps: 50 }
+    response:
+      status_code: 400
+      json:
+        error: { type: invalid_request_error, code: invalid_request, message: !anystr }
+
+  - name: PATCH /admin/v1/teams/{team_id} changes the limits and budget
+    request:
+      url: "{base_url}/admin/v1/teams/{team_id}"
+      method: PATCH
+      timeout: !int "{timeout}"
+      headers: *admin
+      json: { rps: 50, burst: 100, budget_micros: 150000000 }
+    response:
+      status_code: 200
+      strict:
+        - json:off
+      json:
+        rps: 50
+        burst: 100
+        budget_micros: 150000000
+
+  - name: POST /admin/v1/teams/{team_id}/keys refuses a past expiry
+    request:
+      url: "{base_url}/admin/v1/teams/{team_id}/keys"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *admin
+      json: { name: ci, expires_at: "2020-01-01T00:00:00Z" }
+    response:
+      status_code: 400
+      json:
+        error: { type: invalid_request_error, code: invalid_request, message: !anystr }
+
+  - name: POST /admin/v1/teams/{team_id}/keys issues a key, shown once
+    request:
+      url: "{base_url}/admin/v1/teams/{team_id}/keys"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *admin
+      json: { name: ci }
+    response:
+      status_code: 201
+      strict:
+        - json:off
+      json:
+        team_id: "{team_id}"
+        name: ci
+        active: true
+        key: !re_match "sk-sy-[0-9A-Za-z]{{40,}}"
+      save:
+        json:
+          key_id: id
+
+  - name: GET /admin/v1/teams/{team_id}/keys lists the key without the key itself
+    request:
+      url: "{base_url}/admin/v1/teams/{team_id}/keys"
+      method: GET
+      timeout: !int "{timeout}"
+      headers: *admin
+    response:
+      status_code: 200
+      json:
+        data:
+          - id: "{key_id}"
+            team_id: "{team_id}"
+            name: ci
+            prefix: !anystr
+            created_at: !anystr
+            active: true
+
+  - name: POST /admin/v1/keys/{key_id}/revoke revokes the key
+    request:
+      url: "{base_url}/admin/v1/keys/{key_id}/revoke"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *admin
+    response:
+      status_code: 200
+      strict:
+        - json:off
+      json:
+        id: "{key_id}"
+        active: false
+        revoked_at: !anystr
+
+  - name: POST /admin/v1/keys/{key_id}/revoke refuses a second revoke
+    request:
+      url: "{base_url}/admin/v1/keys/{key_id}/revoke"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *admin
+    response:
+      status_code: 409
+      json:
+        error: { type: invalid_request_error, code: conflict, message: !anystr }
+
+  - name: POST /admin/v1/teams/{team_id}/archive archives the team
+    request:
+      url: "{base_url}/admin/v1/teams/{team_id}/archive"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *admin
+    response:
+      status_code: 200
+      strict:
+        - json:off
+      json:
+        id: "{team_id}"
+        archived_at: !anystr
+
+  - name: POST /admin/v1/teams/{team_id}/archive refuses a second archive
+    request:
+      url: "{base_url}/admin/v1/teams/{team_id}/archive"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *admin
+    response:
+      status_code: 409
+      json:
+        error: { type: invalid_request_error, code: conflict, message: !anystr }
+
+  - name: PATCH /admin/v1/teams/{team_id} refuses to change an archived team
+    request:
+      url: "{base_url}/admin/v1/teams/{team_id}"
+      method: PATCH
+      timeout: !int "{timeout}"
+      headers: *admin
+      json: { budget_micros: 1 }
+    response:
+      status_code: 409
+      json:
+        error: { type: invalid_request_error, code: conflict, message: !anystr }
+
+  - name: POST /admin/v1/teams/{team_id}/keys refuses keys for an archived team
+    request:
+      url: "{base_url}/admin/v1/teams/{team_id}/keys"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *admin
+      json: { name: late }
+    response:
+      status_code: 409
+      json:
+        error: { type: invalid_request_error, code: conflict, message: !anystr }
+
+---
+test_name: Unknown teams and keys are 404
+
+includes:
+  - !include config/common.yaml
+
+stages:
+  - name: GET /admin/v1/teams/{unknown_id} is 404
+    request:
+      url: "{base_url}/admin/v1/teams/{unknown_id}"
+      method: GET
+      timeout: !int "{timeout}"
+      headers: &admin
+        Authorization: "Bearer {tavern.env_vars.SWITCHYARD_ADMIN_TOKEN}"
+    response:
+      status_code: 404
+      json:
+        error: { type: invalid_request_error, code: not_found, message: !anystr }
+
+  - name: PATCH /admin/v1/teams/{unknown_id} is 404
+    request:
+      url: "{base_url}/admin/v1/teams/{unknown_id}"
+      method: PATCH
+      timeout: !int "{timeout}"
+      headers: *admin
+      json: { budget_micros: 1 }
+    response:
+      status_code: 404
+      json:
+        error: { type: invalid_request_error, code: not_found, message: !anystr }
+
+  - name: POST /admin/v1/teams/{unknown_id}/archive is 404
+    request:
+      url: "{base_url}/admin/v1/teams/{unknown_id}/archive"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *admin
+    response:
+      status_code: 404
+      json:
+        error: { type: invalid_request_error, code: not_found, message: !anystr }
+
+  - name: GET /admin/v1/teams/{unknown_id}/keys is 404
+    request:
+      url: "{base_url}/admin/v1/teams/{unknown_id}/keys"
+      method: GET
+      timeout: !int "{timeout}"
+      headers: *admin
+    response:
+      status_code: 404
+      json:
+        error: { type: invalid_request_error, code: not_found, message: !anystr }
+
+  - name: POST /admin/v1/teams/{unknown_id}/keys is 404
+    request:
+      url: "{base_url}/admin/v1/teams/{unknown_id}/keys"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *admin
+      json: { name: ci }
+    response:
+      status_code: 404
+      json:
+        error: { type: invalid_request_error, code: not_found, message: !anystr }
+
+  - name: POST /admin/v1/keys/{unknown_id}/revoke is 404
+    request:
+      url: "{base_url}/admin/v1/keys/{unknown_id}/revoke"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *admin
+    response:
+      status_code: 404
+      json:
+        error: { type: invalid_request_error, code: not_found, message: !anystr }
+
+---
+test_name: Every admin route needs the admin token
+
+includes:
+  - !include config/common.yaml
+
+stages:
+  - name: GET /admin/v1/teams without a token is 401
+    request:
+      url: "{base_url}/admin/v1/teams"
+      method: GET
+      timeout: !int "{timeout}"
+    response:
+      status_code: 401
+      json:
+        error: { type: invalid_request_error, code: unauthorized, message: !anystr }
+
+  - name: POST /admin/v1/teams without a token is 401
+    request:
+      url: "{base_url}/admin/v1/teams"
+      method: POST
+      timeout: !int "{timeout}"
+    response:
+      status_code: 401
+      json:
+        error: { type: invalid_request_error, code: unauthorized, message: !anystr }
+
+  - name: GET /admin/v1/teams/{unknown_id} without a token is 401
+    request:
+      url: "{base_url}/admin/v1/teams/{unknown_id}"
+      method: GET
+      timeout: !int "{timeout}"
+    response:
+      status_code: 401
+      json:
+        error: { type: invalid_request_error, code: unauthorized, message: !anystr }
+
+  - name: PATCH /admin/v1/teams/{unknown_id} without a token is 401
+    request:
+      url: "{base_url}/admin/v1/teams/{unknown_id}"
+      method: PATCH
+      timeout: !int "{timeout}"
+    response:
+      status_code: 401
+      json:
+        error: { type: invalid_request_error, code: unauthorized, message: !anystr }
+
+  - name: POST /admin/v1/teams/{unknown_id}/archive without a token is 401
+    request:
+      url: "{base_url}/admin/v1/teams/{unknown_id}/archive"
+      method: POST
+      timeout: !int "{timeout}"
+    response:
+      status_code: 401
+      json:
+        error: { type: invalid_request_error, code: unauthorized, message: !anystr }
+
+  - name: GET /admin/v1/teams/{unknown_id}/keys without a token is 401
+    request:
+      url: "{base_url}/admin/v1/teams/{unknown_id}/keys"
+      method: GET
+      timeout: !int "{timeout}"
+    response:
+      status_code: 401
+      json:
+        error: { type: invalid_request_error, code: unauthorized, message: !anystr }
+
+  - name: POST /admin/v1/teams/{unknown_id}/keys without a token is 401
+    request:
+      url: "{base_url}/admin/v1/teams/{unknown_id}/keys"
+      method: POST
+      timeout: !int "{timeout}"
+    response:
+      status_code: 401
+      json:
+        error: { type: invalid_request_error, code: unauthorized, message: !anystr }
+
+  - name: POST /admin/v1/keys/{unknown_id}/revoke without a token is 401
+    request:
+      url: "{base_url}/admin/v1/keys/{unknown_id}/revoke"
+      method: POST
+      timeout: !int "{timeout}"
+    response:
+      status_code: 401
+      json:
+        error: { type: invalid_request_error, code: unauthorized, message: !anystr }

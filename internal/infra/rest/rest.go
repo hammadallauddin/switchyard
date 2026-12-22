@@ -4,6 +4,11 @@
 //	@license.name	Apache-2.0
 //	@BasePath		/
 
+//	@securityDefinitions.apikey	AdminToken
+//	@in							header
+//	@name						Authorization
+//	@description				"Bearer " followed by the admin token.
+
 // Package rest is the service's HTTP edge.
 //
 //   - rest.go: the route table, every endpoint in one place;
@@ -32,6 +37,7 @@ type Controllers struct {
 	Health *HealthController
 	Chat   *ChatController
 	Docs   *DocsController
+	Admin  *AdminController // nil when the control plane is off: its routes are left out
 }
 
 // route is one endpoint: a method and path, and the controller function
@@ -61,13 +67,27 @@ func NewHandler(logger *slog.Logger, controllers Controllers) http.Handler {
 // routes is the route table: to add an endpoint, add a line here and the
 // controller function it names (with its swag comment), then run make docs.
 func routes(c Controllers) []route { //nolint:varnamelen // c is read once per line of the table
-	return []route{
+	table := []route{
 		{Method: http.MethodGet, Path: "/health", Handler: c.Health.live, Quiet: true},
 		{Method: http.MethodGet, Path: "/ready", Handler: c.Health.ready, Quiet: true},
 		{Method: http.MethodPost, Path: "/v1/chat/completions", Handler: c.Chat.chatCompletions},
 		{Method: http.MethodGet, Path: "/openapi.yaml", Handler: c.Docs.spec},
 		{Method: http.MethodGet, Path: "/docs", Handler: c.Docs.swaggerUI},
 	}
+	if c.Admin != nil {
+		guard := c.Admin.auth.guard
+		table = append(table,
+			route{Method: http.MethodGet, Path: "/admin/v1/teams", Handler: guard(c.Admin.listTeams)},
+			route{Method: http.MethodPost, Path: "/admin/v1/teams", Handler: guard(c.Admin.createTeam)},
+			route{Method: http.MethodGet, Path: "/admin/v1/teams/{id}", Handler: guard(c.Admin.getTeam)},
+			route{Method: http.MethodPatch, Path: "/admin/v1/teams/{id}", Handler: guard(c.Admin.updateTeam)},
+			route{Method: http.MethodPost, Path: "/admin/v1/teams/{id}/archive", Handler: guard(c.Admin.archiveTeam)},
+			route{Method: http.MethodGet, Path: "/admin/v1/teams/{id}/keys", Handler: guard(c.Admin.listKeys)},
+			route{Method: http.MethodPost, Path: "/admin/v1/teams/{id}/keys", Handler: guard(c.Admin.issueKey)},
+			route{Method: http.MethodPost, Path: "/admin/v1/keys/{id}/revoke", Handler: guard(c.Admin.revokeKey)},
+		)
+	}
+	return table
 }
 
 // withRequestID gives every request an X-Request-ID, echoed in the

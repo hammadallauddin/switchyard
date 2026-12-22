@@ -13,3 +13,5 @@ variables:
       content: "Reply with the single word: pong"
   # The X-Request-ID the chat tests send and expect echoed back.
   request_id: acceptance-chat
+  # An ID no team or key has, for the 404 tests.
+  unknown_id: 00000000-0000-4000-8000-000000000000
