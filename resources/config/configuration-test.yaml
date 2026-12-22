@@ -71,6 +71,16 @@ controlplane:
   # Kafka reloads them at once.
   keys_poll_interval: 1s
 
+# The ledger records every call's usage event from Kafka. It keeps raw
+# events for the retention period and daily totals for good.
+ledger:
+  retention:
+    # How long raw usage events are kept (90 days).
+    keep: 2160h
+    # How often older events are deleted, and how many per statement.
+    every: 24h
+    batch_size: 5000
+
 database:
   # Env var holding the PostgreSQL DSN (it contains the password).
   dsn_env: DATABASE_URL

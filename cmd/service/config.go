@@ -73,6 +73,7 @@ type config struct {
 	// The control plane (teams, API keys, the admin API) and the resources
 	// it needs; all unused while controlplane.enabled is false.
 	ControlPlane controlPlaneConfig `yaml:"controlplane"`
+	Ledger       ledgerConfig       `yaml:"ledger"`
 	Database     databaseConfig     `yaml:"database"`
 	Kafka        kafkaConfig        `yaml:"kafka"`
 	Valkey       valkeyConfig       `yaml:"valkey"`
@@ -97,6 +98,19 @@ type controlPlaneConfig struct {
 	// Valkey is down: each may spend 1/GatewayReplicas of what was left.
 	// Zero uses 1.
 	GatewayReplicas int `yaml:"gateway_replicas"`
+}
+
+// ledgerConfig tunes the ledger, which runs with the control plane.
+type ledgerConfig struct {
+	Retention retentionConfig `yaml:"retention"`
+}
+
+// retentionConfig is how long the ledger keeps raw usage events; the daily
+// totals are kept for good.
+type retentionConfig struct {
+	Keep      time.Duration `yaml:"keep"`       // zero uses 90 days (2160h)
+	Every     time.Duration `yaml:"every"`      // how often old events are deleted; zero uses 24h
+	BatchSize int           `yaml:"batch_size"` // events deleted per statement; zero uses 5000
 }
 
 // databaseConfig is the PostgreSQL pool. The DSN, which holds the password,
@@ -265,6 +279,7 @@ func (c config) validate() error {
 		errs = append(errs, errPoolSize)
 	}
 	errs = append(errs, c.validateControlPlane()...)
+	errs = append(errs, c.Ledger.Retention.validate()...)
 	return errors.Join(append(errs, c.validateProvidersAndModel()...)...)
 }
 
@@ -286,6 +301,19 @@ func (c config) validateControlPlane() []error {
 	} {
 		if !required[name] {
 			errs = append(errs, fmt.Errorf("%s %w", name, errRequired))
+		}
+	}
+	return errs
+}
+
+// validate reports every negative setting in the retention block.
+func (r retentionConfig) validate() []error {
+	var errs []error
+	for name, negative := range map[string]bool{
+		"keep": r.Keep < 0, "every": r.Every < 0, "batch_size": r.BatchSize < 0,
+	} {
+		if negative {
+			errs = append(errs, fmt.Errorf("ledger.retention.%s %w", name, errNegativeSetting))
 		}
 	}
 	return errs

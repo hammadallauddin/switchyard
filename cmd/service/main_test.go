@@ -560,6 +560,10 @@ func TestE2E_RejectsBadConfig(t *testing.T) {
 			args:    configFile(valid + "controlplane:\n  enabled: true\n"),
 			wantErr: "controlplane.admin_token_env is required",
 		},
+		"negative retention": {
+			args:    configFile(valid + "ledger:\n  retention:\n    keep: -1h\n"),
+			wantErr: "ledger.retention.keep must not be negative",
+		},
 		"pool sizes": {
 			args:    configFile(valid + "database:\n  max_conns: 1\n  min_conns: 2\n"),
 			wantErr: "database.min_conns must not exceed database.max_conns",

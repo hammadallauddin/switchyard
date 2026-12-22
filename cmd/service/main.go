@@ -37,6 +37,7 @@ import (
 	"github.com/hammadallauddin/switchyard/internal/app/admin"
 	"github.com/hammadallauddin/switchyard/internal/app/completion"
 	"github.com/hammadallauddin/switchyard/internal/app/provider"
+	"github.com/hammadallauddin/switchyard/internal/app/retention"
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
 	"github.com/hammadallauddin/switchyard/internal/app/spending"
 	"github.com/hammadallauddin/switchyard/internal/domain/budget"
@@ -312,8 +313,10 @@ type services struct {
 	// each team's budget, publishing a usage event per call.
 	completions *completion.Service
 	usage       *usagefeed.Publisher
-	// usageConsumer records each usage event in the ledger.
+	// usageConsumer records each usage event in the ledger; retention
+	// deletes the ledger's old raw events.
 	usageConsumer *usagefeed.Consumer
+	retention     *retention.Job
 	logger        *slog.Logger
 }
 
@@ -354,6 +357,9 @@ func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(st
 	svc.usage = usagefeed.New(res.kafka, logger)
 	ledger := postgres.NewLedger(res.pool, time.Now)
 	svc.usageConsumer = usagefeed.NewConsumer(res.ledgerFeed, ledger, usagefeed.ConsumerOptions{}, logger)
+	svc.retention = retention.New(ledger, retention.Options{
+		Keep: cfg.Ledger.Retention.Keep, Every: cfg.Ledger.Retention.Every, BatchSize: cfg.Ledger.Retention.BatchSize,
+	}, logger)
 	svc.completions = completion.New(svc.router, svc.route, tracker, svc.usage, time.Now, newID)
 	return svc, nil
 }
@@ -396,8 +402,8 @@ func (s services) controllers(health *platform.Health, logger *slog.Logger) rest
 }
 
 // startBackground starts the work that runs beside the server (the outbox
-// relay, the key sync and its change feed, the ledger's usage consumer)
-// and returns a function that
+// relay, the key sync and its change feed, the ledger's usage consumer and
+// its retention job) and returns a function that
 // stops it and waits for it to finish. The work gets its own context, so
 // events are still relayed and keys still synced while requests drain
 // after ctx ends.
@@ -412,6 +418,7 @@ func (s services) startBackground(ctx context.Context) (stop func()) {
 	workers.Go(func() { changefeed.Watch(backgroundCtx, s.tenancyFeed, changes, s.logger) })
 	workers.Go(func() { s.keySync.Run(backgroundCtx, changes) })
 	workers.Go(func() { s.usageConsumer.Run(backgroundCtx) })
+	workers.Go(func() { s.retention.Run(backgroundCtx) })
 	return func() {
 		// The last requests have finished: send their usage events first.
 		flushCtx, flushCancel := context.WithTimeout(backgroundCtx, usageFlushTimeout)
