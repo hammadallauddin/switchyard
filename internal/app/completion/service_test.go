@@ -25,6 +25,9 @@ const waitFor = 2 * time.Second
 
 var errUpstream = errors.New("upstream down")
 
+// eventID names every usage event the tests publish.
+func eventID() string { return "event-1" }
+
 // A route of two entries; the second is pricier, so it sets the estimate.
 func testRoute() policy.Route {
 	return policy.Route{Alias: "model", AttemptTimeout: time.Second, Entries: []policy.Entry{
@@ -114,7 +117,7 @@ func (s spentSoFar) MonthToDate(context.Context, string, time.Time) (budget.Micr
 }
 
 func newService(router *fakeRouter, books *ledger) *Service {
-	return New(router, testRoute(), books.tracker(), books, time.Now)
+	return New(router, testRoute(), books.tracker(), books, time.Now, eventID)
 }
 
 func TestChat_ReservesTheCostliestEntryAndCommitsTheActualCostOnce(t *testing.T) {
@@ -132,6 +135,7 @@ func TestChat_ReservesTheCostliestEntryAndCommitsTheActualCostOnce(t *testing.T)
 	assert.Equal(t, []budget.Micros{10 + 20*2}, committed, "flash answered: its price, the real tokens")
 	require.Len(t, events, 1)
 	event := events[0]
+	assert.Equal(t, "event-1", event.ID)
 	assert.Equal(t, "req-1", event.RequestID)
 	assert.Equal(t, "team-1", event.TeamID)
 	assert.Equal(t, "key-1", event.KeyID)
@@ -170,11 +174,12 @@ func TestChat_ReleasesOnUpstreamFailure(t *testing.T) {
 func TestChat_WithoutACallerJustRoutes(t *testing.T) {
 	t.Parallel()
 	router := &fakeRouter{result: routing.Result{Provider: "primary"}}
-	result, err := New(router, testRoute(), nil, nil, time.Now).Chat(t.Context(), Call{Request: testCall().Request})
+	service := New(router, testRoute(), nil, nil, time.Now, eventID)
+	result, err := service.Chat(t.Context(), Call{Request: testCall().Request})
 	require.NoError(t, err)
 	assert.Equal(t, "primary", result.Provider)
 
-	_, err = New(&fakeRouter{err: errUpstream}, testRoute(), nil, nil, time.Now).Stream(t.Context(), Call{})
+	_, err = New(&fakeRouter{err: errUpstream}, testRoute(), nil, nil, time.Now, eventID).Stream(t.Context(), Call{})
 	require.ErrorIs(t, err, errUpstream)
 }
 

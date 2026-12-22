@@ -86,6 +86,7 @@ func TestE2E_ACallIsChargedToItsTeamAndRecorded(t *testing.T) {
 		event := events[id]
 		assert.Equal(t, teamID, event["team_id"])
 		assert.NotEmpty(t, event["key_id"])
+		assert.NotEmpty(t, event["event_id"], "each event has its own ID")
 		assert.Equal(t, "gemini-primary", event["provider"])
 		assert.InDelta(t, 200, event["status"], 0)
 		assert.Equal(t, wantStreamed, event["streamed"])

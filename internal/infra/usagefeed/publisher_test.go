@@ -43,6 +43,7 @@ func (f *fakeProducer) Flush(context.Context) error { return f.flushErr }
 
 func testEvent() usage.Event {
 	return usage.Event{
+		ID:        "0193f2a1-7c3e-7000-8000-0000000000e1",
 		RequestID: "req-1", TeamID: "0193f2a1-7c3e-7000-8000-000000000001", KeyID: "0193f2a1-7c3e-7000-8000-000000000002",
 		Provider: "gemini-primary", Model: "gemini-3.6-flash", PromptTokens: 12, CompletionTokens: 7, ReasoningTokens: 2,
 		Cost: 4, Status: 200, Latency: 1500 * time.Millisecond, FallbackCount: 1, Streamed: true,

@@ -300,7 +300,7 @@ func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(st
 		logger: logger,
 	}
 	if !cfg.ControlPlane.Enabled {
-		svc.completions = completion.New(svc.router, svc.route, nil, nil, time.Now)
+		svc.completions = completion.New(svc.router, svc.route, nil, nil, time.Now, newID)
 		return svc, nil
 	}
 	token, err := platform.LoadSecret(getenv, cfg.ControlPlane.AdminTokenVar)
@@ -327,7 +327,7 @@ func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(st
 		Replicas: cfg.ControlPlane.GatewayReplicas, Now: time.Now,
 	}, logger)
 	svc.usage = usagefeed.New(res.kafka, logger)
-	svc.completions = completion.New(svc.router, svc.route, tracker, svc.usage, time.Now)
+	svc.completions = completion.New(svc.router, svc.route, tracker, svc.usage, time.Now, newID)
 	return svc, nil
 }
 

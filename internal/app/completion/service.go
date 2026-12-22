@@ -56,11 +56,15 @@ type Service struct {
 	budget reserver
 	usage  publisher
 	now    func() time.Time
+	newID  func() string
 }
 
-// New returns the service. budget and usage may be nil when keys are off.
-func New(router router, route policy.Route, budget reserver, usage publisher, now func() time.Time) *Service {
-	return &Service{router: router, route: route, budget: budget, usage: usage, now: now}
+// New returns the service. budget and usage may be nil when keys are off;
+// newID names each usage event.
+func New(
+	router router, route policy.Route, budget reserver, usage publisher, now func() time.Time, newID func() string,
+) *Service {
+	return &Service{router: router, route: route, budget: budget, usage: usage, now: now, newID: newID}
 }
 
 // Chat answers call whole.
@@ -179,7 +183,7 @@ type outcome struct {
 func (s *Service) record(ctx context.Context, call Call, start time.Time, result outcome) {
 	now := s.now()
 	s.usage.Publish(ctx, usage.Event{
-		RequestID: call.RequestID, TeamID: call.Caller.Team.ID, KeyID: call.Caller.KeyID,
+		ID: s.newID(), RequestID: call.RequestID, TeamID: call.Caller.Team.ID, KeyID: call.Caller.KeyID,
 		Provider: result.provider, Model: result.model,
 		PromptTokens: result.usage.PromptTokens, CompletionTokens: result.usage.CompletionTokens,
 		ReasoningTokens: result.usage.ReasoningTokens, Cost: result.cost, UsageEstimated: result.estimated,
