@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/hammadallauddin/switchyard/internal/domain/budget"
 	"github.com/hammadallauddin/switchyard/internal/domain/chat"
 )
 
@@ -18,6 +19,7 @@ var (
 	ErrMissingProvider        = errors.New("provider is required")
 	ErrMissingModel           = errors.New("model is required")
 	ErrInvalidMaxOutputTokens = errors.New("max output tokens must be positive")
+	ErrNegativePrice          = errors.New("price must not be negative")
 )
 
 // Route is the chain of entries tried in order, each attempt bounded by
@@ -35,6 +37,29 @@ type Entry struct {
 	Model           string
 	MaxOutputTokens int
 	Reasoning       chat.Reasoning
+	Price           budget.Price // what the model charges; zero for a free tier
+}
+
+// Price returns the price of the entry that served provider and model, and
+// whether one did.
+func (r Route) Price(provider, model string) (budget.Price, bool) {
+	for _, entry := range r.Entries {
+		if entry.Provider == provider && entry.Model == model {
+			return entry.Price, true
+		}
+	}
+	return budget.Price{}, false
+}
+
+// Estimate is the most a request can cost on the route: the costliest
+// entry, at its capped output limit, since any entry may end up serving it.
+func (r Route) Estimate(request chat.Request) budget.Micros {
+	prompt := budget.EstimatePromptTokens(request.Messages)
+	var most budget.Micros
+	for _, entry := range r.Entries {
+		most = max(most, entry.Price.Estimate(prompt, budget.CapMaxTokens(request.MaxTokens, entry.MaxOutputTokens)))
+	}
+	return most
 }
 
 // Validate reports every problem with the route, each wrapped with its field.
@@ -70,6 +95,9 @@ func (e Entry) validate() error {
 	}
 	if !e.Reasoning.Valid() {
 		errs = append(errs, fmt.Errorf("reasoning %q: %w", e.Reasoning, chat.ErrInvalidReasoning))
+	}
+	if e.Price.InputPer1M < 0 || e.Price.OutputPer1M < 0 {
+		errs = append(errs, fmt.Errorf("price: %w", ErrNegativePrice))
 	}
 	return errors.Join(errs...)
 }

@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
+	"github.com/hammadallauddin/switchyard/internal/app/completion"
 	"github.com/hammadallauddin/switchyard/internal/infra/rest"
 	"github.com/hammadallauddin/switchyard/internal/platform"
 )
@@ -18,7 +20,7 @@ func newHandler(logs *bytes.Buffer, router *fakeRouter) http.Handler {
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	return rest.NewHandler(logger, rest.Controllers{
 		Health: rest.NewHealthController(platform.NewHealth(nil)),
-		Chat:   rest.NewChatController(router, testRoute(), logger),
+		Chat:   rest.NewChatController(completion.New(router, testRoute(), nil, nil, time.Now), logger),
 		Docs:   rest.NewDocsController(),
 	})
 }

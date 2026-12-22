@@ -5,9 +5,11 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
+	"github.com/hammadallauddin/switchyard/internal/domain/budget"
 	"github.com/hammadallauddin/switchyard/internal/domain/chat"
 	"github.com/hammadallauddin/switchyard/internal/domain/policy"
 	"github.com/hammadallauddin/switchyard/internal/platform"
@@ -89,6 +91,10 @@ type controlPlaneConfig struct {
 	// KeysPollInterval is how often the gateway reloads its keys without a
 	// change event from Kafka; zero uses 30s.
 	KeysPollInterval time.Duration `yaml:"keys_poll_interval"`
+	// GatewayReplicas is how many replicas share each team's budget while
+	// Valkey is down: each may spend 1/GatewayReplicas of what was left.
+	// Zero uses 1.
+	GatewayReplicas int `yaml:"gateway_replicas"`
 }
 
 // databaseConfig is the PostgreSQL pool. The DSN, which holds the password,
@@ -168,6 +174,9 @@ type entryConfig struct {
 	Model           string `yaml:"model"`
 	MaxOutputTokens int    `yaml:"max_output_tokens"` // zero uses defaultMaxOutputTokens
 	Reasoning       string `yaml:"reasoning"`         // minimal, low, medium or high; empty: provider default
+	// The model's price in US dollars per million tokens; zero for a free tier.
+	InputUSDPer1M  float64 `yaml:"input_usd_per_1m"`
+	OutputUSDPer1M float64 `yaml:"output_usd_per_1m"`
 }
 
 // loadConfig reads the file named by -config, or the PROFILE's file.
@@ -299,9 +308,17 @@ func (c config) route() policy.Route {
 		route.Entries = append(route.Entries, policy.Entry{
 			Provider: entry.Provider, Model: entry.Model, MaxOutputTokens: entry.MaxOutputTokens,
 			Reasoning: chat.Reasoning(entry.Reasoning),
+			Price: budget.Price{
+				InputPer1M: usdToMicros(entry.InputUSDPer1M), OutputPer1M: usdToMicros(entry.OutputUSDPer1M),
+			},
 		})
 	}
 	return route
+}
+
+// usdToMicros converts a dollar amount from the config to micro-dollars.
+func usdToMicros(usd float64) budget.Micros {
+	return budget.Micros(math.Round(usd * budget.MicrosPerUSD))
 }
 
 // routerOptions returns the router defaults overridden by the routing block.

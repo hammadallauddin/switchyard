@@ -34,13 +34,17 @@ import (
 
 	"github.com/hammadallauddin/switchyard/internal/app/access"
 	"github.com/hammadallauddin/switchyard/internal/app/admin"
+	"github.com/hammadallauddin/switchyard/internal/app/completion"
 	"github.com/hammadallauddin/switchyard/internal/app/provider"
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
+	"github.com/hammadallauddin/switchyard/internal/app/spending"
+	"github.com/hammadallauddin/switchyard/internal/domain/budget"
 	"github.com/hammadallauddin/switchyard/internal/domain/policy"
 	"github.com/hammadallauddin/switchyard/internal/infra/changefeed"
 	"github.com/hammadallauddin/switchyard/internal/infra/outboxrelay"
 	"github.com/hammadallauddin/switchyard/internal/infra/postgres"
 	"github.com/hammadallauddin/switchyard/internal/infra/rest"
+	"github.com/hammadallauddin/switchyard/internal/infra/usagefeed"
 	"github.com/hammadallauddin/switchyard/internal/infra/valkey"
 	"github.com/hammadallauddin/switchyard/internal/integrations/anthropic"
 	"github.com/hammadallauddin/switchyard/internal/integrations/gemini"
@@ -48,6 +52,9 @@ import (
 	"github.com/hammadallauddin/switchyard/internal/platform"
 	"github.com/hammadallauddin/switchyard/resources/database"
 )
+
+// usageFlushTimeout bounds how long shutdown waits for usage events to send.
+const usageFlushTimeout = 5 * time.Second
 
 // errKeysNotLoaded fails readiness until the gateway has its first key snapshot.
 var errKeysNotLoaded = errors.New("team keys not loaded yet")
@@ -180,10 +187,12 @@ func (r *resources) openControlPlane(
 	if r.kafka, err = platform.NewKafkaProducer(ctx, cfg.Kafka.Brokers, cfg.Service.Name); err != nil {
 		return err
 	}
-	if err := platform.EnsureKafkaTopic(ctx, r.kafka, platform.KafkaTopic{
-		Name: postgres.TenancyTopic, Partitions: cfg.Kafka.TopicPartitions, Replicas: cfg.Kafka.TopicReplicas,
-	}); err != nil {
-		return err
+	for _, topic := range []string{postgres.TenancyTopic, usagefeed.Topic} {
+		if err := platform.EnsureKafkaTopic(ctx, r.kafka, platform.KafkaTopic{
+			Name: topic, Partitions: cfg.Kafka.TopicPartitions, Replicas: cfg.Kafka.TopicReplicas,
+		}); err != nil {
+			return err
+		}
 	}
 	if r.tenancyFeed, err = platform.NewKafkaConsumer(
 		ctx, cfg.Kafka.Brokers, cfg.Service.Name, postgres.TenancyTopic,
@@ -276,7 +285,11 @@ type services struct {
 	tenancyFeed *kgo.Client
 	// limiter holds each team to its rate limit.
 	limiter *valkey.Limiter
-	logger  *slog.Logger
+	// completions answers chat requests; with the control plane on, within
+	// each team's budget, publishing a usage event per call.
+	completions *completion.Service
+	usage       *usagefeed.Publisher
+	logger      *slog.Logger
 }
 
 // newServices builds the services, injecting the resources each one needs.
@@ -287,6 +300,7 @@ func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(st
 		logger: logger,
 	}
 	if !cfg.ControlPlane.Enabled {
+		svc.completions = completion.New(svc.router, svc.route, nil, nil, time.Now)
 		return svc, nil
 	}
 	token, err := platform.LoadSecret(getenv, cfg.ControlPlane.AdminTokenVar)
@@ -309,7 +323,20 @@ func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(st
 	}, logger)
 	svc.tenancyFeed = res.tenancyFeed
 	svc.limiter = valkey.NewLimiter(res.valkey, time.Now)
+	tracker := spending.NewTracker(valkey.NewSpendCounter(res.valkey), noLedgerYet{}, spending.Options{
+		Replicas: cfg.ControlPlane.GatewayReplicas, Now: time.Now,
+	}, logger)
+	svc.usage = usagefeed.New(res.kafka, logger)
+	svc.completions = completion.New(svc.router, svc.route, tracker, svc.usage, time.Now)
 	return svc, nil
+}
+
+// noLedgerYet is the month-to-date spend source until the ledger (Phase 6)
+// totals usage events: a month's counter starts at zero.
+type noLedgerYet struct{}
+
+func (noLedgerYet) MonthToDate(context.Context, string, time.Time) (budget.Micros, error) {
+	return 0, nil
 }
 
 // ready is the readiness check: the resources answer and, with the control
@@ -330,7 +357,7 @@ func (s services) ready(res *resources) func(context.Context) error {
 func (s services) controllers(health *platform.Health, logger *slog.Logger) rest.Controllers {
 	controllers := rest.Controllers{
 		Health: rest.NewHealthController(health),
-		Chat:   rest.NewChatController(s.router, s.route, logger),
+		Chat:   rest.NewChatController(s.completions, logger),
 		Docs:   rest.NewDocsController(),
 	}
 	if s.admin != nil {
@@ -357,6 +384,12 @@ func (s services) startBackground(ctx context.Context) (stop func()) {
 	workers.Go(func() { changefeed.Watch(backgroundCtx, s.tenancyFeed, changes, s.logger) })
 	workers.Go(func() { s.keySync.Run(backgroundCtx, changes) })
 	return func() {
+		// The last requests have finished: send their usage events first.
+		flushCtx, flushCancel := context.WithTimeout(backgroundCtx, usageFlushTimeout)
+		if err := s.usage.Flush(flushCtx); err != nil {
+			s.logger.Warn("usage events not all sent before shutdown", slog.Any("error", err))
+		}
+		flushCancel()
 		cancel()
 		workers.Wait()
 	}

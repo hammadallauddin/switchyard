@@ -209,7 +209,8 @@ definitions:
       code:
         description: |-
           invalid_request, request_too_large, invalid_api_key, unauthorized, too_many_attempts,
-          not_found, conflict, not_ready, rate_limit_exceeded, upstream_unavailable, upstream_rejected, upstream_error
+          not_found, conflict, not_ready, rate_limit_exceeded, budget_exceeded, budget_unavailable,
+          upstream_unavailable, upstream_rejected, upstream_error
           or internal_error.
         type: string
       message:
@@ -733,7 +734,8 @@ paths:
           schema:
             $ref: '#/definitions/ErrorResponse'
         "429":
-          description: the team's rate limit is used up; see Retry-After
+          description: the team's rate limit (see Retry-After) or monthly budget is
+            used up
           schema:
             $ref: '#/definitions/ErrorResponse'
         "502":
@@ -741,7 +743,8 @@ paths:
           schema:
             $ref: '#/definitions/ErrorResponse'
         "503":
-          description: the gateway has not loaded its keys yet
+          description: keys not loaded yet, or the budget store is down with no recent
+            spend known
           schema:
             $ref: '#/definitions/ErrorResponse'
       security:

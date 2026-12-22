@@ -53,9 +53,10 @@ routing:
 # Two keys, so the e2e spec can show a fallback from one to the other.
 model:
   attempt_timeout: 5s
+  # Priced (US dollars per million tokens), so budget checks have costs to count.
   chain:
-    - { provider: gemini-primary, model: gemini-3.6-flash }
-    - { provider: gemini-secondary, model: gemini-3.6-flash }
+    - { provider: gemini-primary, model: gemini-3.6-flash, input_usd_per_1m: 1, output_usd_per_1m: 2 }
+    - { provider: gemini-secondary, model: gemini-3.6-flash, input_usd_per_1m: 1, output_usd_per_1m: 2 }
 
 # The control plane: teams, API keys and the admin API, with events relayed
 # to Kafka through the outbox.

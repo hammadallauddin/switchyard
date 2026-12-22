@@ -1,0 +1,211 @@
+// Package completion is the gateway's use case: answer a chat request for a
+// team within its monthly budget, and record what it used. Before routing,
+// the most the request can cost is reserved; after, the reservation becomes
+// the real cost of the entry that answered, and a usage event is published.
+// A stream is settled when it ends, or with an estimate of what was
+// delivered when the client leaves early, exactly once either way.
+package completion
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+	"unicode/utf8"
+
+	"github.com/hammadallauddin/switchyard/internal/app/access"
+	"github.com/hammadallauddin/switchyard/internal/app/provider"
+	"github.com/hammadallauddin/switchyard/internal/app/routing"
+	"github.com/hammadallauddin/switchyard/internal/app/spending"
+	"github.com/hammadallauddin/switchyard/internal/domain/budget"
+	"github.com/hammadallauddin/switchyard/internal/domain/chat"
+	"github.com/hammadallauddin/switchyard/internal/domain/policy"
+	"github.com/hammadallauddin/switchyard/internal/domain/usage"
+)
+
+// statusClientClosed records a call the client abandoned (nginx's 499).
+const statusClientClosed = 499
+
+// router sends a request along a route; routing.Router is one.
+type router interface {
+	Chat(ctx context.Context, route policy.Route, request chat.Request) (routing.Result, error)
+	Stream(ctx context.Context, route policy.Route, request chat.Request) (routing.Stream, error)
+}
+
+// reserver holds spend against a team's budget; spending.Tracker is one.
+type reserver interface {
+	Reserve(ctx context.Context, teamID string, limit, amount budget.Micros) (*spending.Reservation, error)
+}
+
+// publisher records usage; usagefeed.Publisher is one.
+type publisher interface {
+	Publish(ctx context.Context, event usage.Event)
+}
+
+// Call is one request to answer.
+type Call struct {
+	Caller    *access.Caller // nil when keys are off: no budget, no usage event
+	RequestID string
+	Request   chat.Request
+}
+
+// Service answers calls along the configured route.
+type Service struct {
+	router router
+	route  policy.Route
+	budget reserver
+	usage  publisher
+	now    func() time.Time
+}
+
+// New returns the service. budget and usage may be nil when keys are off.
+func New(router router, route policy.Route, budget reserver, usage publisher, now func() time.Time) *Service {
+	return &Service{router: router, route: route, budget: budget, usage: usage, now: now}
+}
+
+// Chat answers call whole.
+func (s *Service) Chat(ctx context.Context, call Call) (routing.Result, error) {
+	if call.Caller == nil {
+		return s.router.Chat(ctx, s.route, call.Request)
+	}
+	start := s.now()
+	reservation, err := s.reserve(ctx, call)
+	if err != nil {
+		return routing.Result{}, err
+	}
+	result, err := s.router.Chat(ctx, s.route, call.Request)
+	if err != nil {
+		reservation.Release(ctx)
+		s.record(ctx, call, start, outcome{status: statusOf(ctx, err), attempts: attemptsOf(err)})
+		return routing.Result{}, err
+	}
+	served := outcome{
+		status: http.StatusOK, provider: result.Provider, model: result.Model,
+		attempts: len(result.Attempts), usage: result.Response.Usage,
+	}
+	served.cost = s.cost(result.Provider, result.Model, served.usage)
+	reservation.Commit(ctx, served.cost)
+	s.record(ctx, call, start, served)
+	return result, nil
+}
+
+// Stream answers call as a stream. The returned stream's chunks pass
+// through unchanged; the call is settled after the last one, or when ctx
+// ends because the client left.
+func (s *Service) Stream(ctx context.Context, call Call) (routing.Stream, error) {
+	if call.Caller == nil {
+		return s.router.Stream(ctx, s.route, call.Request)
+	}
+	start := s.now()
+	reservation, err := s.reserve(ctx, call)
+	if err != nil {
+		return routing.Stream{}, err
+	}
+	stream, err := s.router.Stream(ctx, s.route, call.Request)
+	if err != nil {
+		reservation.Release(ctx)
+		s.record(ctx, call, start, outcome{status: statusOf(ctx, err), attempts: attemptsOf(err), streamed: true})
+		return routing.Stream{}, err
+	}
+	out := make(chan chat.Chunk)
+	go s.relay(ctx, call, start, reservation, stream, out)
+	return routing.Stream{Chunks: out, Provider: stream.Provider, Model: stream.Model, Attempts: stream.Attempts}, nil
+}
+
+// relay forwards a stream's chunks and settles the call when it is over.
+func (s *Service) relay(
+	ctx context.Context, call Call, start time.Time, reservation *spending.Reservation,
+	stream routing.Stream, out chan<- chat.Chunk,
+) {
+	defer close(out)
+	served := outcome{
+		status: http.StatusOK, provider: stream.Provider, model: stream.Model,
+		attempts: len(stream.Attempts), streamed: true,
+	}
+	var reported *chat.Usage
+	delivered := 0 // characters sent to the client
+	for chunk := range stream.Chunks {
+		if chunk.Usage != nil {
+			reported = chunk.Usage
+		}
+		select {
+		case out <- chunk:
+			delivered += utf8.RuneCountInString(chunk.Delta)
+		case <-ctx.Done(): // the client left: the router stops the upstream call
+			served.status = statusClientClosed
+			for range stream.Chunks {
+				// drain until the router closes the stream
+			}
+		}
+	}
+	if reported != nil {
+		served.usage = *reported
+	} else { // a broken or abandoned stream: charge what was delivered
+		served.usage = chat.Usage{
+			PromptTokens:     budget.EstimatePromptTokens(call.Request.Messages),
+			CompletionTokens: (delivered + 3) / 4, //nolint:mnd // about four characters a token
+		}
+		served.estimated = true
+	}
+	served.cost = s.cost(served.provider, served.model, served.usage)
+	settleCtx := context.WithoutCancel(ctx) // settle even though the request is over
+	reservation.Commit(settleCtx, served.cost)
+	s.record(settleCtx, call, start, served)
+}
+
+// reserve holds the most the call can cost against the team's budget.
+func (s *Service) reserve(ctx context.Context, call Call) (*spending.Reservation, error) {
+	team := call.Caller.Team
+	return s.budget.Reserve(ctx, team.ID, budget.Micros(team.BudgetMicros), s.route.Estimate(call.Request))
+}
+
+// cost is what usage cost on the entry that served it.
+func (s *Service) cost(provider, model string, used chat.Usage) budget.Micros {
+	price, _ := s.route.Price(provider, model)
+	return price.Cost(used)
+}
+
+// outcome is how a call ended, for its usage event.
+type outcome struct {
+	status          int
+	provider, model string
+	attempts        int
+	usage           chat.Usage
+	cost            budget.Micros
+	estimated       bool
+	streamed        bool
+}
+
+func (s *Service) record(ctx context.Context, call Call, start time.Time, result outcome) {
+	now := s.now()
+	s.usage.Publish(ctx, usage.Event{
+		RequestID: call.RequestID, TeamID: call.Caller.Team.ID, KeyID: call.Caller.KeyID,
+		Provider: result.provider, Model: result.model,
+		PromptTokens: result.usage.PromptTokens, CompletionTokens: result.usage.CompletionTokens,
+		ReasoningTokens: result.usage.ReasoningTokens, Cost: result.cost, UsageEstimated: result.estimated,
+		Status: result.status, Latency: now.Sub(start), FallbackCount: max(0, result.attempts-1),
+		Streamed: result.streamed, OccurredAt: now,
+	})
+}
+
+// statusOf is the HTTP status a failed route gives the client.
+func statusOf(ctx context.Context, err error) int {
+	if ctx.Err() != nil {
+		return statusClientClosed
+	}
+	if _, exhausted := errors.AsType[*routing.ExhaustedError](err); exhausted {
+		return http.StatusBadGateway
+	}
+	if _, rejected := errors.AsType[*provider.Error](err); rejected {
+		return http.StatusBadGateway
+	}
+	return http.StatusInternalServerError
+}
+
+// attemptsOf counts the attempts a failed route made.
+func attemptsOf(err error) int {
+	if exhausted, ok := errors.AsType[*routing.ExhaustedError](err); ok {
+		return len(exhausted.Attempts)
+	}
+	return 1
+}
