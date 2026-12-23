@@ -30,7 +30,7 @@ paths:
                 generated_at: "2026-12-23T10:00:00Z"
                 credentials:
                   - key_id: 0194a0b2-6c1e-7d3f-9a4b-1c2d3e4f5a6b
-                    key_hash: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+                    key_hash: "00000000000000000000000000000000000000000000000000000000000000aa"
                     expires_at: null
                     team:
                       id: 0194a0b2-5b0d-7c2e-8f3a-0b1c2d3e4f5a
