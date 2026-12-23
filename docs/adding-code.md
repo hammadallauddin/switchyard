@@ -185,6 +185,40 @@ in `resources/schemas/` checked by a unit test.
   least once, so handling must be idempotent; a record that can never be
   handled is logged and skipped, so it never blocks its partition.
 
+## A metric
+
+Prometheus stays in `internal/infra/metrics`; nothing else imports its
+collectors.
+
+1. Where the event happens, the consumer declares a small observer
+   interface for it (`completion.Observer`, `rest.GatewayObserver`) and
+   takes one, optional (nil tells no one). Alternatively, wrap a port the
+   component already uses (`metrics.ControlPlane` wraps the ledger store
+   and the outbox producer), which needs no change to the component.
+2. Implement it in `internal/infra/metrics`: name the metric
+   `switchyard_<noun>_<unit>` (`_total` for counters, `_seconds` for
+   durations), label it by bounded values only (team slug, route pattern,
+   provider name, never an ID or a raw path), and record durations with
+   `observe`, which attaches the trace ID as an exemplar.
+3. State that already exists (breakers, a snapshot's age) is read at
+   scrape time with a `GaugeFunc` in `RegisterGatewayState`, not kept in a
+   second copy.
+4. Wire it in `cmd/service/main.go`; test it with
+   `prometheus/client_golang/prometheus/testutil`; add a panel to a
+   dashboard in `deploy/grafana/dashboards/`, and an alert with a runbook if
+   someone must act on it.
+
+## A span
+
+Tracers and propagators are injected (`rest.Tracing`, `routing.Options`,
+`usagefeed.ConsumerOptions`); there is no global OpenTelemetry state, and a
+nil tracer traces nothing. A span is named for its operation, not its
+data (`chat <model>`, `process <topic>`), uses semantic-convention
+attributes where they exist, and never holds prompt, completion, key or
+error text. Work that crosses Kafka carries the trace context in the
+record's headers (`usagefeed.headers`). Test spans with
+`sdk/trace/tracetest.NewSpanRecorder`.
+
 ## Naming
 
 - **Files** are named after what they hold: `chat_controller.go`, `router.go`.
