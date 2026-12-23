@@ -31,7 +31,7 @@ func adminDo(t *testing.T, method, path, body string) (int, map[string]any) {
 	request, err := http.NewRequestWithContext(t.Context(), method, serviceURL+path, strings.NewReader(body))
 	require.NoError(t, err)
 	request.Header.Set("Authorization", "Bearer "+testAdminToken)
-	response, err := http.DefaultClient.Do(request)
+	response, err := testClient.Do(request)
 	require.NoError(t, err)
 	defer func() { _ = response.Body.Close() }()
 	var decoded map[string]any
@@ -174,7 +174,7 @@ func TestE2E_AdminRejectsABadTokenAndAuditsIt(t *testing.T) {
 		strings.NewReader(`{"slug":"intruder","name":"x","rps":1,"burst":1}`))
 	require.NoError(t, err)
 	request.Header.Set("Authorization", "Bearer not-the-token")
-	response, err := http.DefaultClient.Do(request)
+	response, err := testClient.Do(request)
 	require.NoError(t, err)
 	_ = response.Body.Close()
 	assert.Equal(t, http.StatusUnauthorized, response.StatusCode)

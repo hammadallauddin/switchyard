@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -111,7 +110,8 @@ func TestE2E_TracesAndLogsAreSentOverOTLP(t *testing.T) {
 
 func TestE2E_ACallShowsUpInTheMetrics(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, http.StatusOK, callGateway(t, `{"messages":[{"role":"user","content":"hi"}]}`).code)
+	answer := callGateway(t, `{"messages":[{"role":"user","content":"hi"}]}`)
+	require.Equal(t, http.StatusOK, answer.code)
 
 	metrics := do(t, http.MethodGet, serviceURL+"/metrics", "").body
 	for _, series := range []string{
@@ -130,8 +130,14 @@ func TestE2E_ACallShowsUpInTheMetrics(t *testing.T) {
 	} {
 		assert.Regexp(t, series, metrics)
 	}
-	ledgered := regexp.MustCompile(`switchyard_ledger_events_total\{result="inserted"\} [1-9]`)
+	// Any replica in the ledger's consumer group may store the call (the
+	// scenarios start more), so the ledger is checked, not this replica's
+	// counter; the counter itself is unit-tested in internal/infra/metrics.
+	pool := openDatabase(t)
 	require.Eventually(t, func() bool {
-		return ledgered.MatchString(do(t, http.MethodGet, serviceURL+"/metrics", "").body)
-	}, ledgerWait, tick, "the call reaches the ledger, and is counted there")
+		var rows int
+		err := pool.QueryRow(t.Context(), "SELECT count(*) FROM usage_events WHERE request_id = $1",
+			answer.header.Get("X-Request-ID")).Scan(&rows)
+		return err == nil && rows == 1
+	}, ledgerWait, tick, "the call reaches the ledger")
 }

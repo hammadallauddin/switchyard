@@ -56,6 +56,8 @@ const (
 	// startupWait bounds a service's startup: longer than waitFor, since
 	// scenarios start containers and replicas in parallel and share the CPU.
 	startupWait = 15 * time.Second
+	// requestTimeout bounds one HTTP call from a test, a slow stream included.
+	requestTimeout = 30 * time.Second
 	// tick is how often an eventual check polls.
 	tick = 20 * time.Millisecond
 	// testProfilePort must match server.port in configuration-test.yaml.
@@ -256,7 +258,7 @@ func adminPost(ctx context.Context, url, body string, out any) error {
 		return err
 	}
 	request.Header.Set("Authorization", "Bearer "+testAdminToken)
-	response, err := http.DefaultClient.Do(request)
+	response, err := testClient.Do(request)
 	if err != nil {
 		return err
 	}
@@ -274,7 +276,7 @@ func post(ctx context.Context, url, body, authorization string) (int, error) {
 		return 0, err
 	}
 	request.Header.Set("Authorization", authorization)
-	response, err := http.DefaultClient.Do(request)
+	response, err := testClient.Do(request)
 	if err != nil {
 		return 0, err
 	}
@@ -307,7 +309,7 @@ func healthy(baseURL string) bool {
 	if err != nil {
 		return false
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := testClient.Do(request)
 	if err != nil {
 		return false
 	}
@@ -450,6 +452,10 @@ func callGateway(t *testing.T, body string) reply {
 	return doAs(t, teamKey, http.MethodPost, serviceURL+"/v1/chat/completions", body)
 }
 
+// testClient is the e2e tests' HTTP client: a stuck call fails its test
+// within requestTimeout instead of holding the suite until its deadline.
+var testClient = &http.Client{Timeout: requestTimeout} //nolint:gochecknoglobals // shared, safe for concurrent use
+
 // doAs sends a request with key as the bearer token (none if empty).
 func doAs(t *testing.T, key, method, url, body string) reply {
 	t.Helper()
@@ -458,8 +464,9 @@ func doAs(t *testing.T, key, method, url, body string) reply {
 	if key != "" {
 		request.Header.Set("Authorization", "Bearer "+key)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := testClient.Do(request)
 	if err != nil {
+		t.Logf("%s %s: %v", method, url, err)
 		return reply{}
 	}
 	defer func() { _ = response.Body.Close() }()
@@ -500,7 +507,7 @@ func events(body string) []string {
 
 func TestE2E_ShippedConfigsAreValid(t *testing.T) {
 	t.Parallel()
-	for _, profile := range []string{"local"} {
+	for _, profile := range []string{"local", "local-llm"} {
 		t.Run(profile, func(t *testing.T) {
 			t.Parallel()
 			content, err := os.ReadFile(shipped(profile))
