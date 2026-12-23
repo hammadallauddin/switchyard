@@ -46,18 +46,20 @@ Switchyard fixes these in one place, without changing how applications call the 
 
 ## Features
 
-Planned; each feature will be proven by an automated scenario test:
+Each feature is proven by an end-to-end scenario test (`cmd/service`, `make test-e2e`) against the real service, PostgreSQL, Kafka and Valkey, with a fake provider injecting the faults:
 
-| Feature | Fixes | Scenario |
+| Feature | Fixes | Scenario test |
 |---|---|---|
-| Automatic failover across keys and providers | P1, P7 | S1 |
-| Per-team monthly budgets, enforced before each call | P2 | S2 |
-| Per-team rate limits | P3 | S3 |
-| Instant key revocation across all gateways | P4 | S4 |
-| Clean errors when a stream breaks mid-answer | P7 | S5 |
-| Spend reports by team, model and day | P5 | S6 |
-| New providers by config (factory pattern) | P6 | S7 |
-| Bounded failure when every provider is down | P7 | S8 |
+| Automatic failover across keys and providers | P1, P7 | `TestScenario_S1_QuotaFallsBackWithoutClientErrors` |
+| Per-team monthly budgets, enforced before each call | P2 | `TestScenario_S2_RunawayJobStoppedAtBudget` |
+| Per-team rate limits | P3 | `TestScenario_S3_NoisyNeighbourIsolated` |
+| Instant key revocation across all gateways | P4 | `TestScenario_S4_KeyRevokedAcrossReplicas` |
+| Clean errors when a stream breaks mid-answer | P7 | `TestScenario_S5_MidStreamFailureEndsCleanly` |
+| Spend reports by team, model and day | P5 | `TestScenario_S6_FinanceReport` |
+| New providers by config (factory pattern) | P6 | `TestScenario_S7_NewProviderByConfig` |
+| Bounded failure when every provider is down | P7 | `TestScenario_S8_AllProvidersDown502` |
+
+And the failure modes around them: Valkey down (`TestScenario_RedisOutageBudgetDegraded`), a replica stopped with calls in flight (`TestScenario_GracefulShutdownDropsNothing`) and keys that expire (`TestScenario_ExpiredKeyRejected`).
 
 ## Tech stack
 

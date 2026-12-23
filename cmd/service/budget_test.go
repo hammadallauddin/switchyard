@@ -5,6 +5,7 @@ package main_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"testing"
@@ -150,4 +151,72 @@ func TestE2E_ALostBudgetCounterIsReseededFromTheLedger(t *testing.T) {
 	require.Equal(t, http.StatusOK, second.code, second.body)
 	secondCost := costOf(t, second)
 	assert.Equal(t, firstCost+secondCost, monthSpend(t, teamID), "seeded with the first call, then charged the second")
+}
+
+// TestScenario_S2_RunawayJobStoppedAtBudget: a job calling in a loop is
+// refused with 429 budget_exceeded once its team's budget is spent, and
+// stays refused; the team is never charged more than its budget.
+func TestScenario_S2_RunawayJobStoppedAtBudget(t *testing.T) {
+	t.Parallel()
+	const budget = 2000
+	teamID, key := newTeamKey(t, `"rps":1000,"burst":1000,"budget_micros":`+strconv.Itoa(budget))
+	// max_tokens 100 reserves about 200 micros a call; each settles at its
+	// real, smaller cost, so the loop spends the budget over a few dozen calls.
+	small := `{"max_tokens":100,"messages":[{"role":"user","content":"again"}]}`
+
+	answered := 0
+	var refused reply
+	for range 500 {
+		answer := doAs(t, key, http.MethodPost, serviceURL+"/v1/chat/completions", small)
+		if answer.code != http.StatusOK {
+			refused = answer
+			break
+		}
+		answered++
+	}
+	require.Equal(t, http.StatusTooManyRequests, refused.code, "stopped within 500 calls: %s", refused.body)
+	assert.Contains(t, refused.body, `"code":"budget_exceeded"`)
+	assert.Positive(t, answered)
+	assert.LessOrEqual(t, monthSpend(t, teamID), int64(budget), "never charged more than the budget")
+	again := doAs(t, key, http.MethodPost, serviceURL+"/v1/chat/completions", small)
+	assert.Equal(t, http.StatusTooManyRequests, again.code, "it stays refused")
+}
+
+// TestScenario_RedisOutageBudgetDegraded: when Valkey goes down, a replica
+// keeps answering a team whose month it already knows, spending from its
+// share of what was left, and reports itself degraded; a team it knows
+// nothing about is refused with 503 budget_unavailable instead of being let
+// through unchecked.
+func TestScenario_RedisOutageBudgetDegraded(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), containerTimeout)
+	defer cancel()
+	store, err := testutil.StartValkey(ctx, 0, testValkeyPassword)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), containerTimeout)
+		defer stopCancel()
+		_ = store.Stop(stopCtx)
+	})
+	port := freePort(t)
+	replica := startService(t, port, replicaConfig(t, port, startMock(t), store.Addr), testEnv, io.Discard)
+
+	_, known := newTeamKey(t, `"rps":100,"burst":100,"budget_micros":1000000`)
+	_, unknown := newTeamKey(t, `"rps":100,"burst":100,"budget_micros":1000000`)
+	call := func(key string) reply {
+		return doAs(t, key, http.MethodPost, replica+"/v1/chat/completions", chatRequest)
+	}
+	require.Eventually(t, func() bool { return call(known).code == http.StatusOK }, waitFor, tick,
+		"the replica has the key and has seen the team's month")
+	require.Eventually(t, func() bool { // accepted, and nothing spent: an empty body is a 400
+		return doAs(t, unknown, http.MethodPost, replica+"/v1/chat/completions", "{}").code == http.StatusBadRequest
+	}, waitFor, tick, "the replica has the other team's key")
+
+	require.NoError(t, store.Stop(ctx))
+	degraded := call(known)
+	assert.Equal(t, http.StatusOK, degraded.code, degraded.body)
+	refused := call(unknown)
+	assert.Equal(t, http.StatusServiceUnavailable, refused.code, refused.body)
+	assert.Contains(t, refused.body, `"code":"budget_unavailable"`)
+	assert.Contains(t, do(t, http.MethodGet, replica+"/metrics", "").body, "switchyard_budget_degraded 1")
 }

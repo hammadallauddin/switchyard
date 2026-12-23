@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -215,4 +216,55 @@ func TestE2E_GatewayAcceptsOnlyActiveKeys(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	assert.Eventually(t, func() bool { return gateway() == http.StatusUnauthorized }, time.Second, tick,
 		"the revoked key is refused")
+}
+
+// TestScenario_S4_KeyRevokedAcrossReplicas: a key revoked through the admin
+// API stops working on every replica within about a second, not only on
+// the one that took the call.
+func TestScenario_S4_KeyRevokedAcrossReplicas(t *testing.T) {
+	t.Parallel()
+	port := freePort(t)
+	other := startService(t, port, replicaConfig(t, port, startMock(t), ""), testEnv, io.Discard)
+	status, team := adminDo(t, http.MethodPost, "/admin/v1/teams",
+		`{"slug":"e2e-`+uuid.NewString()[:8]+`","name":"Two replicas","rps":100,"burst":100}`)
+	require.Equal(t, http.StatusCreated, status, team)
+	status, issued := adminDo(t, http.MethodPost, "/admin/v1/teams/"+team["id"].(string)+"/keys", `{"name":"ci"}`)
+	require.Equal(t, http.StatusCreated, status, issued)
+	key := issued["key"].(string)
+	gateway := func(baseURL string) int {
+		return doAs(t, key, http.MethodPost, baseURL+"/v1/chat/completions", chatRequest).code
+	}
+	for _, replica := range []string{serviceURL, other} {
+		require.Eventually(t, func() bool { return gateway(replica) == http.StatusOK }, waitFor, tick,
+			"the key works on %s", replica)
+	}
+
+	revokedAt := time.Now()
+	status, _ = adminDo(t, http.MethodPost, "/admin/v1/keys/"+issued["id"].(string)+"/revoke", "")
+	require.Equal(t, http.StatusOK, status)
+	for _, replica := range []string{serviceURL, other} {
+		assert.Eventually(t, func() bool { return gateway(replica) == http.StatusUnauthorized }, 2*time.Second, tick,
+			"%s refuses the revoked key", replica)
+	}
+	t.Logf("revoked on both replicas within %s", time.Since(revokedAt).Round(time.Millisecond))
+}
+
+// TestScenario_ExpiredKeyRejected: a key issued with an expiry works until
+// then and is refused after, with no admin action.
+func TestScenario_ExpiredKeyRejected(t *testing.T) {
+	t.Parallel()
+	status, team := adminDo(t, http.MethodPost, "/admin/v1/teams",
+		`{"slug":"e2e-`+uuid.NewString()[:8]+`","name":"Short-lived key","rps":100,"burst":100}`)
+	require.Equal(t, http.StatusCreated, status, team)
+	expires := time.Now().Add(3 * time.Second).UTC()
+	status, issued := adminDo(t, http.MethodPost, "/admin/v1/teams/"+team["id"].(string)+"/keys",
+		`{"name":"temporary","expires_at":"`+expires.Format(time.RFC3339Nano)+`"}`)
+	require.Equal(t, http.StatusCreated, status, issued)
+	key := issued["key"].(string)
+	gateway := func() int { return doAs(t, key, http.MethodPost, serviceURL+"/v1/chat/completions", chatRequest).code }
+
+	require.Eventually(t, func() bool { return gateway() == http.StatusOK }, waitFor, tick, "it works before it expires")
+	require.Eventually(t, func() bool { return gateway() == http.StatusUnauthorized }, 6*time.Second, 100*time.Millisecond,
+		"it is refused once expired")
+	assert.False(t, time.Now().Before(expires), "refused only after the expiry")
 }

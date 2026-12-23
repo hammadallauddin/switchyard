@@ -35,7 +35,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,8 +51,11 @@ import (
 )
 
 const (
-	// waitFor bounds startup, each eventual check and shutdown.
+	// waitFor bounds each eventual check and shutdown.
 	waitFor = 5 * time.Second
+	// startupWait bounds a service's startup: longer than waitFor, since
+	// scenarios start containers and replicas in parallel and share the CPU.
+	startupWait = 15 * time.Second
 	// tick is how often an eventual check polls.
 	tick = 20 * time.Millisecond
 	// testProfilePort must match server.port in configuration-test.yaml.
@@ -90,6 +95,8 @@ var (
 	// teamKey is an active team API key on that service, for scenarios that
 	// call the gateway as a team.
 	teamKey string //nolint:gochecknoglobals // see above
+	// testProfile is the shipped test config, for replicaConfig.
+	testProfile string //nolint:gochecknoglobals // see above
 )
 
 func TestMain(m *testing.M) {
@@ -117,6 +124,12 @@ func runE2E(m *testing.M) int {
 	// 2. Config: the shipped test profile, which points at those resources;
 	// secrets (the DSN, the admin token, fake provider keys) come from testEnv.
 	args := []string{"-config", shipped("test")}
+	content, err := os.ReadFile(shipped("test"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "e2e: read the test profile:", err)
+		return 1
+	}
+	testProfile = string(content)
 
 	// 3. Start the service and wait until it is healthy.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -270,9 +283,9 @@ func post(ctx context.Context, url, body, authorization string) (int, error) {
 }
 
 // waitHealthy polls baseURL/health until it answers 200, Run returns
-// (on done), or waitFor passes.
+// (on done), or startupWait passes.
 func waitHealthy(baseURL string, done <-chan error) error {
-	deadline := time.NewTimer(waitFor)
+	deadline := time.NewTimer(startupWait)
 	defer deadline.Stop()
 	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
@@ -281,7 +294,7 @@ func waitHealthy(baseURL string, done <-chan error) error {
 		case err := <-done:
 			return fmt.Errorf("%w: %w", errRunStopped, err)
 		case <-deadline.C:
-			return fmt.Errorf("no healthy answer from %s within %s", baseURL, waitFor)
+			return fmt.Errorf("no healthy answer from %s within %s", baseURL, startupWait)
 		case <-ticker.C:
 		}
 	}
@@ -346,6 +359,21 @@ func freePort(t *testing.T) string {
 	require.NoError(t, err)
 	require.NoError(t, listener.Close())
 	return port
+}
+
+// replicaConfig is the shipped test profile for another replica of the
+// service on port, calling the fake provider at llmURL (both chain entries)
+// and Valkey at valkey (the shared container when empty). It joins the same
+// database, Kafka and Valkey as the service TestMain started, like a second
+// replica behind the edge.
+func replicaConfig(t *testing.T, port, llmURL, valkey string) string {
+	t.Helper()
+	config := strings.ReplaceAll(testProfile, "port: "+testProfilePort, "port: "+port)
+	config = strings.ReplaceAll(config, "http://"+testProfileLLMAddr, llmURL)
+	if valkey != "" {
+		config = strings.ReplaceAll(config, "addr: localhost:"+strconv.Itoa(testProfileValkeyPort), "addr: "+valkey)
+	}
+	return writeConfig(t, config)
 }
 
 // controlPlaneBlock is the config that turns the control plane on, with the
@@ -637,4 +665,64 @@ func TestE2E_ShutdownTurnsReadinessOffBeforeStopping(t *testing.T) {
 		t.Fatal("Run did not stop after the shutdown delay")
 	}
 	assert.Equal(t, 0, do(t, http.MethodGet, baseURL+"/health", "").code, "connections are refused after shutdown")
+}
+
+// TestScenario_GracefulShutdownDropsNothing: a replica stopped while 20
+// calls are in flight (5 of them streams) finishes every one: each gets its
+// answer, each stream ends with [DONE], and each call reaches the ledger
+// exactly once.
+func TestScenario_GracefulShutdownDropsNothing(t *testing.T) {
+	t.Parallel()
+	const calls, streams = 20, 5
+	slow := startMock(t)
+	addFault(t, slow, `{"delay_ms":500}`) // every answer takes half a second
+	port := freePort(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	args := []string{"-config", replicaConfig(t, port, slow, "")}
+	go func() { done <- main.Run(ctx, io.Discard, args, testEnv) }()
+	replica := "http://127.0.0.1:" + port
+	require.NoError(t, waitHealthy(replica, done))
+	_, key := newTeamKey(t, `"rps":1000,"burst":1000,"budget_micros":1000000`)
+	require.Eventually(t, func() bool {
+		return doAs(t, key, http.MethodPost, replica+"/v1/chat/completions", "{}").code == http.StatusBadRequest
+	}, waitFor, tick, "the replica has the key")
+
+	answers := make([]reply, calls)
+	var wg sync.WaitGroup
+	for i := range calls {
+		body := chatRequest
+		if i < streams {
+			body = streamRequest
+		}
+		wg.Go(func() { answers[i] = doAs(t, key, http.MethodPost, replica+"/v1/chat/completions", body) })
+	}
+	require.Eventually(t, func() bool {
+		return strings.Contains(do(t, http.MethodGet, slow+"/_mock/requests", "").body, `"count":20`)
+	}, waitFor, tick, "every call is in flight")
+	cancel() // stop the replica: SIGTERM in production
+	wg.Wait()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(waitFor):
+		t.Fatal("the replica did not stop")
+	}
+
+	ids := make([]string, 0, calls)
+	for i, answer := range answers {
+		require.Equal(t, http.StatusOK, answer.code, "call %d: %s", i, answer.body)
+		if i < streams {
+			data := events(answer.body)
+			assert.Equal(t, "[DONE]", data[len(data)-1], "stream %d ends cleanly", i)
+		}
+		ids = append(ids, answer.header.Get("X-Request-ID"))
+	}
+	pool := openDatabase(t)
+	require.Eventually(t, func() bool {
+		var rows int
+		err := pool.QueryRow(t.Context(), "SELECT count(*) FROM usage_events WHERE request_id = ANY($1)", ids).Scan(&rows)
+		return err == nil && rows == calls
+	}, ledgerWait, tick, "each call is in the ledger exactly once")
 }

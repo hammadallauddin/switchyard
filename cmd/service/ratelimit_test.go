@@ -56,3 +56,22 @@ func TestE2E_RateLimitHoldsATeamToItsBurst(t *testing.T) {
 	require.NoError(t, err)
 	assert.Positive(t, ttl, "an idle bucket expires")
 }
+
+// TestScenario_S3_NoisyNeighbourIsolated: one team flooding the gateway is
+// held to its own rate limit, while another team's calls in the same moment
+// all get answers.
+func TestScenario_S3_NoisyNeighbourIsolated(t *testing.T) {
+	t.Parallel()
+	_, noisy := newTeamKey(t, `"rps":1,"burst":2`)
+	_, quiet := newTeamKey(t, `"rps":50,"burst":50`)
+
+	limited, quietCodes := make([]int, 0, 10), make([]int, 0, 10)
+	for range 10 {
+		limited = append(limited, doAs(t, noisy, http.MethodPost, serviceURL+"/v1/chat/completions", chatRequest).code)
+		quietCodes = append(quietCodes, doAs(t, quiet, http.MethodPost, serviceURL+"/v1/chat/completions", chatRequest).code)
+	}
+	assert.Contains(t, limited, http.StatusTooManyRequests, "the noisy team is limited")
+	for _, code := range quietCodes {
+		assert.Equal(t, http.StatusOK, code, "the quiet team is not: %v", quietCodes)
+	}
+}
