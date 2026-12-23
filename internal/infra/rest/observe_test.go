@@ -6,12 +6,19 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/hammadallauddin/switchyard/internal/app/completion"
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
@@ -100,4 +107,42 @@ func TestChatController_ReportsTheOverheadOfServedCalls(t *testing.T) {
 	for _, overhead := range overheads {
 		assert.GreaterOrEqual(t, overhead, time.Duration(0))
 	}
+}
+
+func TestObserve_TracesEachRequest(t *testing.T) {
+	t.Parallel()
+	recorder := tracetest.NewSpanRecorder()
+	logger := slog.New(slog.DiscardHandler)
+	failing := &fakeRouter{chat: func(context.Context) (routing.Result, error) {
+		return routing.Result{}, errors.New("down")
+	}}
+	handler := rest.NewHandler(logger, rest.Controllers{
+		Health: rest.NewHealthController(platform.NewHealth(nil)),
+		Chat: rest.NewChatController(
+			completion.New(failing, testRoute(), completion.Deps{Now: time.Now, NewID: rand.Text}), nil, logger),
+		Docs: rest.NewDocsController(),
+		Tracing: rest.Tracing{
+			Tracer:     sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)).Tracer("test"),
+			Propagator: propagation.TraceContext{},
+		},
+	})
+	const callerTrace = "4bf92f3577b34da6a3ce929d0e0e4736"
+	probe := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil)
+	probe.Header.Set("Traceparent", "00-"+callerTrace+"-00f067aa0ba902b7-01")
+	handler.ServeHTTP(httptest.NewRecorder(), probe)
+	serve(t, handler, http.MethodGet, "/teams/123", "")
+	serve(t, handler, http.MethodPost, "/v1/chat/completions", hello)
+
+	spans := recorder.Ended()
+	require.Len(t, spans, 3)
+	health, unknown, chatCall := spans[0], spans[1], spans[2]
+	assert.Equal(t, "GET /health", health.Name())
+	assert.Equal(t, trace.SpanKindServer, health.SpanKind())
+	assert.Equal(t, callerTrace, health.SpanContext().TraceID().String(), "joins the caller's trace")
+	assert.Contains(t, health.Attributes(), attribute.String("http.route", "/health"))
+	assert.Contains(t, health.Attributes(), attribute.Int("http.response.status_code", http.StatusOK))
+	assert.Equal(t, "GET", unknown.Name(), "no route, so no path in the name")
+	assert.Equal(t, codes.Unset, unknown.Status().Code, "a 404 is the caller's mistake")
+	assert.Equal(t, "POST /v1/chat/completions", chatCall.Name())
+	assert.Equal(t, codes.Error, chatCall.Status().Code, "a 5xx is the gateway's")
 }

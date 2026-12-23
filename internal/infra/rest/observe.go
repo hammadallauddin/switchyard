@@ -5,6 +5,12 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 // RequestObserver is told about every request, for metrics.
@@ -24,31 +30,55 @@ type GatewayObserver interface {
 	RateLimiterFailed(ctx context.Context)
 }
 
+// Tracing starts a server span for every request, joining the caller's
+// trace when the request carries one (W3C traceparent). Zero values trace
+// nothing.
+type Tracing struct {
+	Tracer     trace.Tracer
+	Propagator propagation.TextMapPropagator
+}
+
 // unmatched labels requests no route served.
 const unmatched = "unmatched"
 
 // startKey is the context key of the time a request arrived.
 type startKey struct{}
 
-// observe tells observer about every request, and records when each one
-// arrived for the handlers that measure overhead.
-func observe(observer RequestObserver, next http.Handler) http.Handler {
+// observe traces every request and tells observer about it, and records
+// when each one arrived for the handlers that measure overhead.
+func observe(observer RequestObserver, tracing Tracing, next http.Handler) http.Handler {
+	if tracing.Tracer == nil {
+		tracing.Tracer = noop.NewTracerProvider().Tracer("")
+	}
+	if tracing.Propagator == nil {
+		tracing.Propagator = propagation.NewCompositeTextMapPropagator()
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		ctx := context.WithValue(r.Context(), startKey{}, start)
+		ctx := tracing.Propagator.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+		ctx, span := tracing.Tracer.Start(ctx, r.Method, trace.WithSpanKind(trace.SpanKindServer),
+			trace.WithAttributes(semconv.HTTPRequestMethodKey.String(r.Method)))
+		defer span.End()
+		ctx = context.WithValue(ctx, startKey{}, start)
 		r = r.WithContext(ctx)
-		if observer == nil {
-			next.ServeHTTP(w, r)
-			return
+		if observer != nil {
+			observer.RequestStarted(ctx)
 		}
-		observer.RequestStarted(ctx)
 		recorder := &statusWriter{ResponseWriter: w}
 		next.ServeHTTP(recorder, r)
-		route := unmatched
+		route, status := unmatched, recorder.statusOrOK()
 		if _, path, ok := strings.Cut(r.Pattern, " "); ok { // the mux set "METHOD /path"
 			route = path
+			span.SetName(r.Method + " " + route)
+			span.SetAttributes(semconv.HTTPRoute(route))
 		}
-		observer.RequestFinished(ctx, route, r.Method, recorder.statusOrOK(), time.Since(start))
+		span.SetAttributes(semconv.HTTPResponseStatusCode(status))
+		if status >= http.StatusInternalServerError {
+			span.SetStatus(codes.Error, http.StatusText(status))
+		}
+		if observer != nil {
+			observer.RequestFinished(ctx, route, r.Method, status, time.Since(start))
+		}
 	})
 }
 

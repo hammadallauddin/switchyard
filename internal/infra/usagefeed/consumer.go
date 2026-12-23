@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/hammadallauddin/switchyard/internal/domain/budget"
 	"github.com/hammadallauddin/switchyard/internal/domain/usage"
@@ -51,6 +54,10 @@ type ConsumerOptions struct {
 	BackoffBase time.Duration // the first pause between attempts to store an event
 	BackoffMax  time.Duration // the longest pause
 	Observer    Observer      // told of invalid events (metrics); nil tells no one
+	// Tracer traces the processing of each record, as part of the trace
+	// Propagator finds in its headers; nil traces nothing.
+	Tracer     trace.Tracer
+	Propagator propagation.TextMapPropagator
 }
 
 // Observer is told of the events the consumer skips as invalid; stored
@@ -78,6 +85,7 @@ func NewConsumer(client groupConsumer, store recorder, opts ConsumerOptions, log
 	if opts.BackoffMax < opts.BackoffBase {
 		opts.BackoffMax = max(defaultBackoffMax, opts.BackoffBase)
 	}
+	opts.Tracer, opts.Propagator = orNoTracer(opts.Tracer), orNoPropagator(opts.Propagator)
 	return &Consumer{client: client, store: store, opts: opts, log: log}
 }
 
@@ -108,8 +116,13 @@ func (c *Consumer) Run(ctx context.Context) {
 // handle stores record's event and reports whether the record is done
 // (stored, or skipped as invalid).
 func (c *Consumer) handle(ctx context.Context, record *kgo.Record) bool {
+	ctx = c.opts.Propagator.Extract(ctx, headers{record})
+	ctx, span := c.opts.Tracer.Start(ctx, "process "+record.Topic, trace.WithSpanKind(trace.SpanKindConsumer),
+		processAttributes(record))
+	defer span.End()
 	event, err := decode(record.Value)
 	if err != nil {
+		span.SetStatus(codes.Error, "invalid usage event")
 		c.log.ErrorContext(ctx, "invalid usage event skipped", slog.Int("partition", int(record.Partition)),
 			slog.Int64("offset", record.Offset), slog.Any("error", err))
 		if c.opts.Observer != nil {
@@ -122,6 +135,7 @@ func (c *Consumer) handle(ctx context.Context, record *kgo.Record) bool {
 		if err := c.attempt(ctx, event); err == nil {
 			return true
 		} else if ctx.Err() == nil {
+			span.AddEvent("store failed; retrying")
 			c.log.WarnContext(ctx, "usage event not stored; retrying", slog.String("event_id", event.ID),
 				slog.Duration("retry_in", pause), slog.Any("error", err))
 		}

@@ -240,7 +240,10 @@ func TestConsumer_StoreDownAtShutdownCommitsNothing(t *testing.T) {
 func TestNewConsumer_Defaults(t *testing.T) {
 	t.Parallel()
 	consumer := NewConsumer(newFakeGroup(), newFakeStore(), ConsumerOptions{}, slog.New(slog.DiscardHandler))
-	assert.Equal(t, ConsumerOptions{BackoffBase: defaultBackoffBase, BackoffMax: defaultBackoffMax}, consumer.opts)
+	assert.Equal(t, defaultBackoffBase, consumer.opts.BackoffBase)
+	assert.Equal(t, defaultBackoffMax, consumer.opts.BackoffMax)
+	assert.NotNil(t, consumer.opts.Tracer, "traces nothing, without nil checks")
+	assert.Empty(t, consumer.opts.Propagator.Fields(), "carries nothing, without nil checks")
 	consumer = NewConsumer(newFakeGroup(), newFakeStore(), ConsumerOptions{BackoffBase: time.Minute}, nil)
 	assert.Equal(t, time.Minute, consumer.opts.BackoffMax, "never below the minimum")
 }

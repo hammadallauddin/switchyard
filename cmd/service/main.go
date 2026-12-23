@@ -63,6 +63,9 @@ const usageFlushTimeout = 5 * time.Second
 // and logs to send.
 const telemetryFlushTimeout = 5 * time.Second
 
+// tracerName is the instrumentation scope of the service's spans.
+const tracerName = "github.com/hammadallauddin/switchyard"
+
 // errKeysNotLoaded fails readiness until the gateway has its first key snapshot.
 var errKeysNotLoaded = errors.New("team keys not loaded yet")
 
@@ -121,6 +124,7 @@ func Run(ctx context.Context, logOutput io.Writer, args []string, getenv func(st
 
 	svc, err := newServices(cfg, res, logger, getenv, observers{
 		gateway: metrics.NewGateway(registry), controlPlane: metrics.NewControlPlane(registry),
+		tracing: rest.Tracing{Tracer: telemetry.Tracer.Tracer(tracerName), Propagator: telemetry.Propagator},
 	})
 	if err != nil {
 		return err
@@ -346,23 +350,29 @@ type services struct {
 	budget *spending.Tracker
 	// gatewayMetrics observes requests, calls and refusals for Prometheus.
 	gatewayMetrics *metrics.Gateway
-	logger         *slog.Logger
+	// tracing traces requests, provider attempts and the ledger's work.
+	tracing rest.Tracing
+	logger  *slog.Logger
 }
 
-// newServices builds the services, injecting the resources each one needs.
-// observers are the metrics the services report to.
+// observers are the metrics and traces the services report to.
 type observers struct {
 	gateway      *metrics.Gateway
 	controlPlane *metrics.ControlPlane
+	tracing      rest.Tracing
 }
 
+// newServices builds the services, injecting the resources each one needs.
 func newServices(
 	cfg config, res *resources, logger *slog.Logger, getenv func(string) string, observed observers,
 ) (services, error) {
+	routerOptions := cfg.routerOptions()
+	routerOptions.Tracer = observed.tracing.Tracer
 	svc := services{
-		router:         routing.New(res.providers, cfg.routerOptions()),
+		router:         routing.New(res.providers, routerOptions),
 		route:          cfg.route(),
 		gatewayMetrics: observed.gateway,
+		tracing:        observed.tracing,
 		logger:         logger,
 	}
 	if !cfg.ControlPlane.Enabled {
@@ -396,9 +406,11 @@ func newServices(
 	svc.budget = spending.NewTracker(valkey.NewSpendCounter(res.valkey), svc.ledger, spending.Options{
 		Replicas: cfg.ControlPlane.GatewayReplicas, Now: time.Now,
 	}, logger)
-	svc.usage = usagefeed.New(res.kafka, logger)
+	svc.usage = usagefeed.New(res.kafka, observed.tracing.Propagator, logger)
 	svc.usageConsumer = usagefeed.NewConsumer(res.ledgerFeed, observed.controlPlane.LedgerStore(svc.ledger),
-		usagefeed.ConsumerOptions{Observer: observed.controlPlane}, logger)
+		usagefeed.ConsumerOptions{
+			Observer: observed.controlPlane, Tracer: observed.tracing.Tracer, Propagator: observed.tracing.Propagator,
+		}, logger)
 	svc.retention = retention.New(observed.controlPlane.Pruner(svc.ledger), retention.Options{
 		Keep: cfg.Ledger.Retention.Keep, Every: cfg.Ledger.Retention.Every, BatchSize: cfg.Ledger.Retention.BatchSize,
 	}, logger)
@@ -444,6 +456,7 @@ func (s services) ready(res *resources) func(context.Context) error {
 func (s services) controllers(health *platform.Health, logger *slog.Logger) rest.Controllers {
 	controllers := rest.Controllers{
 		Requests: s.gatewayMetrics,
+		Tracing:  s.tracing,
 		Health:   rest.NewHealthController(health),
 		Chat:     rest.NewChatController(s.completions, s.gatewayMetrics, logger),
 		Docs:     rest.NewDocsController(),

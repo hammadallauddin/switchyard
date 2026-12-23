@@ -49,6 +49,8 @@ type Controllers struct {
 	Limits  *RateLimit        // nil when the control plane is off: no rate limits
 	// Requests is told about every request (metrics); nil tells no one.
 	Requests RequestObserver
+	// Tracing traces every request; the zero value traces nothing.
+	Tracing Tracing
 }
 
 // route is one endpoint: a method and path, and the controller function
@@ -75,7 +77,7 @@ func NewHandler(logger *slog.Logger, controllers Controllers) http.Handler {
 			quiet = append(quiet, r.Path)
 		}
 	}
-	return observe(controllers.Requests, withRequestID(platform.AccessLog(logger, quiet...)(mux)))
+	return observe(controllers.Requests, controllers.Tracing, withRequestID(platform.AccessLog(logger, quiet...)(mux)))
 }
 
 // routes is the route table: to add an endpoint, add a line here and the

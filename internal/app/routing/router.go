@@ -7,6 +7,9 @@ import (
 	"math/rand/v2"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
+
 	"github.com/hammadallauddin/switchyard/internal/app/provider"
 	"github.com/hammadallauddin/switchyard/internal/domain/budget"
 	"github.com/hammadallauddin/switchyard/internal/domain/chat"
@@ -42,6 +45,7 @@ type Options struct {
 	Now    func() time.Time                                 // nil means time.Now
 	Sleep  func(ctx context.Context, d time.Duration) error // nil waits for d or ctx
 	Random func() float64                                   // nil means rand.Float64; for backoff jitter
+	Tracer trace.Tracer                                     // traces each provider attempt; nil traces nothing
 }
 
 // Router sends a request along a route's entries: it retries retryable
@@ -103,6 +107,9 @@ func New(providers map[string]provider.Provider, opts Options) *Router {
 	if opts.Random == nil {
 		opts.Random = rand.Float64
 	}
+	if opts.Tracer == nil {
+		opts.Tracer = noop.NewTracerProvider().Tracer("")
+	}
 	breakers := make(map[string]*Breaker, len(providers))
 	for name := range providers {
 		breakers[name] = NewBreaker(opts.BreakerFailures, opts.BreakerCooldown, opts.Now)
@@ -127,11 +134,14 @@ func (r *Router) Chat(ctx context.Context, route policy.Route, request chat.Requ
 	chainCtx, cancel := context.WithTimeout(ctx, r.opts.RequestTimeout)
 	defer cancel()
 	var response chat.Response
-	call := func(p provider.Provider, entry policy.Entry) error {
-		attemptCtx, cancelAttempt := context.WithTimeout(chainCtx, route.AttemptTimeout)
+	call := func(spanCtx context.Context, p provider.Provider, entry policy.Entry) error {
+		attemptCtx, cancelAttempt := context.WithTimeout(spanCtx, route.AttemptTimeout)
 		defer cancelAttempt()
 		var err error
 		response, err = p.Chat(attemptCtx, forEntry(request, entry))
+		if err == nil {
+			answered(spanCtx, response)
+		}
 		return err
 	}
 	entry, attempts, err := r.run(ctx, chainCtx, route, call)
@@ -150,12 +160,13 @@ func (r *Router) Stream(ctx context.Context, route policy.Route, request chat.Re
 	chainCtx, cancel := context.WithTimeout(ctx, r.opts.RequestTimeout)
 	defer cancel()
 	var chunks <-chan chat.Chunk
-	call := func(p provider.Provider, entry policy.Entry) error {
+	// An attempt's span ends at the first chunk: its time to first token.
+	call := func(spanCtx context.Context, p provider.Provider, entry policy.Entry) error {
 		streamCtx, cancelStream := context.WithCancel(ctx) // outlives the search
 		upstream, err := p.Stream(streamCtx, forEntry(request, entry))
 		if err == nil {
 			var first chat.Chunk
-			first, err = firstChunk(chainCtx, upstream, route.AttemptTimeout, entry.Provider)
+			first, err = firstChunk(spanCtx, upstream, route.AttemptTimeout, entry.Provider)
 			if err == nil {
 				chunks = r.forward(streamCtx, first, upstream, cancelStream, entry.Provider)
 				return nil
@@ -174,12 +185,13 @@ func (r *Router) Stream(ctx context.Context, route policy.Route, request chat.Re
 // run tries the route's entries in order with call and returns the entry
 // that succeeded.
 func (r *Router) run(ctx, chainCtx context.Context, route policy.Route,
-	call func(provider.Provider, policy.Entry) error,
+	call func(context.Context, provider.Provider, policy.Entry) error,
 ) (policy.Entry, []Attempt, error) {
 	var attempts []Attempt
 	for _, entry := range route.Entries {
 		target, ok := r.providers[entry.Provider]
 		if !ok {
+			skipped(ctx, entry, ErrProviderNotConfigured)
 			attempts = append(attempts, Attempt{Provider: entry.Provider, Model: entry.Model, Err: ErrProviderNotConfigured})
 			continue
 		}
@@ -202,22 +214,26 @@ func (r *Router) run(ctx, chainCtx context.Context, route policy.Route,
 // when the request needs no other entry: it succeeded, failed for good, or
 // the caller left.
 func (r *Router) tryEntry(ctx, chainCtx context.Context, entry policy.Entry, target provider.Provider,
-	call func(provider.Provider, policy.Entry) error,
+	call func(context.Context, provider.Provider, policy.Entry) error,
 ) (attempts []Attempt, settled bool, err error) {
 	breaker := r.breakers[entry.Provider]
 	for try := 0; ; try++ {
 		if !breaker.Allow() {
+			skipped(ctx, entry, ErrCircuitOpen)
 			return append(attempts, Attempt{Provider: entry.Provider, Model: entry.Model, Err: ErrCircuitOpen}), false, nil
 		}
+		spanCtx, span := r.startAttempt(chainCtx, entry, try)
 		start := r.opts.Now()
-		err := call(target, entry)
+		err := call(spanCtx, target, entry)
 		attempt := Attempt{Provider: entry.Provider, Model: entry.Model, Err: err, Latency: r.opts.Now().Sub(start)}
 		if err == nil || ctx.Err() != nil { // success, or the caller left: neither is the provider's fault
+			endAttempt(span, attempt)
 			breaker.Success()
 			return append(attempts, attempt), true, ctx.Err()
 		}
 		providerErr := asProviderError(entry.Provider, err)
 		attempt.Status, attempt.Err = providerErr.Status, providerErr
+		endAttempt(span, attempt)
 		attempts = append(attempts, attempt)
 		if !providerErr.Retryable { // the provider answered; the request was at fault
 			breaker.Success()

@@ -254,7 +254,7 @@ func (f factory) counter(name, help string, labels ...string) *prometheus.Counte
 	return counter
 }
 
-func (f factory) gauge(name, help string) prometheus.Gauge { //nolint:ireturn // prometheus.NewGauge's own type
+func (f factory) gauge(name, help string) prometheus.Gauge {
 	gauge := prometheus.NewGauge(prometheus.GaugeOpts{Namespace: namespace, Name: name, Help: help})
 	f.registry.MustRegister(gauge)
 	return gauge
