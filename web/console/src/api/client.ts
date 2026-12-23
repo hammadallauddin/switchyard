@@ -49,16 +49,16 @@ export interface IssuedKey {
 }
 
 export interface Client {
-  listTeams(): Promise<Team[]>;
-  createTeam(team: CreateTeamRequest): Promise<Team>;
-  updateTeam(id: string, changes: UpdateTeamRequest): Promise<Team>;
-  archiveTeam(id: string): Promise<Team>;
-  listKeys(teamId: string): Promise<APIKey[]>;
-  createKey(teamId: string, key: IssueKeyRequest): Promise<IssuedKey>;
-  revokeKey(id: string): Promise<APIKey>;
-  monthToDate(teamId: string, month?: string): Promise<MonthSpend>;
-  spendReport(from: string, to: string, groupBy: GroupBy): Promise<SpendReport>;
-  keysLastUsed(): Promise<KeyActivity[]>;
+  listTeams: () => Promise<Team[]>;
+  createTeam: (team: CreateTeamRequest) => Promise<Team>;
+  updateTeam: (id: string, changes: UpdateTeamRequest) => Promise<Team>;
+  archiveTeam: (id: string) => Promise<Team>;
+  listKeys: (teamId: string) => Promise<APIKey[]>;
+  createKey: (teamId: string, key: IssueKeyRequest) => Promise<IssuedKey>;
+  revokeKey: (id: string) => Promise<APIKey>;
+  monthToDate: (teamId: string, month?: string) => Promise<MonthSpend>;
+  spendReport: (from: string, to: string, groupBy: GroupBy) => Promise<SpendReport>;
+  keysLastUsed: () => Promise<KeyActivity[]>;
 }
 
 /** createClient talks to the admin API at baseUrl with the token getToken returns. */

@@ -1,0 +1,28 @@
+import { QueryCache, QueryClient } from '@tanstack/react-query';
+import type { RouteObject } from 'react-router';
+import { ApiError } from './api/client';
+import { AppShell } from './layout/AppShell';
+import { TeamsPage } from './teams/TeamsPage';
+
+/** routes are the console's pages, under AppShell. */
+export const routes: RouteObject[] = [
+  {
+    element: <AppShell />,
+    children: [
+      { index: true, element: <TeamsPage /> },
+      { path: 'teams', element: <TeamsPage /> },
+    ],
+  },
+];
+
+/** newQueryClient signs out when the admin API stops accepting the token. */
+export function newQueryClient(onUnauthorized: () => void): QueryClient {
+  return new QueryClient({
+    queryCache: new QueryCache({
+      onError: (error) => {
+        if (error instanceof ApiError && error.status === 401) onUnauthorized();
+      },
+    }),
+    defaultOptions: { queries: { retry: 1, staleTime: 10_000 } },
+  });
+}
