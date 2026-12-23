@@ -18,6 +18,7 @@ export default defineConfig({
     restoreMocks: true,
     coverage: {
       provider: 'v8',
+      reporter: ['text', 'lcov'],
       include: ['src/**/*.{ts,tsx}'],
       exclude: ['src/**/*.test.{ts,tsx}', 'src/test/**', 'src/main.tsx', 'src/api/schema.d.ts'],
       thresholds: { lines: 80, functions: 80, branches: 80, statements: 80 },

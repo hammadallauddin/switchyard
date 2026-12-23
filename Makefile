@@ -25,7 +25,8 @@ ENV            ?= local
 TAVERN_VERSION ?= 4.0.2
 
 .PHONY: help all fmt tidy docs generate lint build docker up down secrets check-observability \
-	test test-integration test-e2e test-acceptance acceptance-coverage cover clean
+	test test-integration test-e2e test-acceptance acceptance-coverage cover clean \
+	console-check console-test console-e2e
 
 # ---- Everyday ---------------------------------------------------------------
 
@@ -129,6 +130,25 @@ cover: ## Merge the coverage data; fail under COVER_MIN percent.
 		-i=coverage/unit$(if $(wildcard coverage/integration/*),$(COMMA)coverage/integration)
 	@$(GO) tool cover -func=coverage/coverage.out | tail -n 1 | awk -v min=$(COVER_MIN) \
 		'{ total = $$NF + 0; print "coverage " total "% (minimum " min "%)"; exit total < min }'
+
+# ---- Admin console (web/console; needs Node 24) ------------------------------
+
+CONSOLE := cd web/console &&
+
+console-check: ## Console: install, lint, Prettier, typecheck, and check src/api/schema.d.ts matches the API docs.
+	$(CONSOLE) npm ci --no-audit --no-fund
+	$(CONSOLE) npm run lint
+	$(CONSOLE) npm run format:check
+	$(CONSOLE) npm run typecheck
+	$(CONSOLE) npm run gen:api
+	git diff --exit-code -- web/console/src/api/schema.d.ts
+
+console-test: ## Console unit tests with coverage (fails under 80%); lcov in web/console/coverage.
+	$(CONSOLE) npm run test:coverage
+
+console-e2e: ## Console browser tests (Playwright) on the production build; CONSOLE_URL=... ADMIN_TOKEN=... for a stack.
+	$(CONSOLE) npx playwright install chromium $(PLAYWRIGHT_DEPS)
+	$(CONSOLE) npm run e2e
 
 clean: ## Remove build and coverage output.
 	rm -rf bin coverage
