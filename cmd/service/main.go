@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -57,6 +58,10 @@ import (
 // usageFlushTimeout bounds how long shutdown waits for usage events to send.
 const usageFlushTimeout = 5 * time.Second
 
+// telemetryFlushTimeout bounds how long shutdown waits for buffered traces
+// and logs to send.
+const telemetryFlushTimeout = 5 * time.Second
+
 // errKeysNotLoaded fails readiness until the gateway has its first key snapshot.
 var errKeysNotLoaded = errors.New("team keys not loaded yet")
 
@@ -80,11 +85,13 @@ func main() {
 // logOutput. args may hold -config <path>; without it the PROFILE env var
 // picks the file. getenv supplies secrets. The steps, in order:
 //
-//  1. Config and logger. A config error is returned, not logged, because
-//     the logger is built from the config.
+//  1. Config, telemetry (traces and logs over OTLP, a metrics registry)
+//     and the logger. A config error is returned, not logged, because the
+//     logger is built from the config.
 //  2. Resources: every outside system the service talks to (openResources).
 //  3. Services, each given the resources it needs (newServices).
-//  4. The HTTP server: port and timeouts (newServer).
+//  4. The HTTP server: port and timeouts (newServer); pprof on the debug
+//     port, when set.
 //  5. Background work (the outbox relay, the key sync) starts beside the
 //     server.
 //  6. Serve, then shut down gracefully (serve); stop the background work
@@ -97,7 +104,13 @@ func Run(ctx context.Context, logOutput io.Writer, args []string, getenv func(st
 	if err != nil {
 		return err
 	}
-	logger := platform.NewLogger(logOutput, cfg.Service.Name, version(), cfg.Log.Level)
+	telemetry, err := platform.SetupTelemetry(ctx, cfg.Service.Name, version(), cfg.Telemetry.endpoints())
+	if err != nil {
+		return err
+	}
+	logger := newLogger(logOutput, cfg, telemetry)
+	defer flushTelemetry(ctx, telemetry, logger)
+	metrics := platform.NewMetricsRegistry()
 
 	res, err := openResources(ctx, cfg, logger, getenv)
 	if err != nil {
@@ -110,7 +123,14 @@ func Run(ctx context.Context, logOutput io.Writer, args []string, getenv func(st
 		return err
 	}
 	health := platform.NewHealth(svc.ready(res))
-	server := newServer(cfg.Server, rest.NewHandler(logger, svc.controllers(health, logger)))
+	controllers := svc.controllers(health, logger)
+	controllers.Metrics = rest.NewMetricsController(platform.MetricsHandler(metrics))
+	server := newServer(cfg.Server, rest.NewHandler(logger, controllers))
+	debugDone, err := serveDebug(ctx, cfg.Server)
+	if err != nil {
+		return err
+	}
+	defer func() { <-debugDone }()
 	stopBackground := svc.startBackground(ctx)
 
 	logger.Info("listening", slog.Int("port", cfg.Server.Port), slog.String("config", cfg.source),
@@ -431,6 +451,51 @@ func (s services) startBackground(ctx context.Context) (stop func()) {
 // land at the end of their primary-key index.
 func newID() string {
 	return uuid.Must(uuid.NewV7()).String()
+}
+
+// newLogger is the service's logger: JSON to logOutput and, when logs are
+// exported, to the telemetry log handler too.
+func newLogger(logOutput io.Writer, cfg config, telemetry *platform.Telemetry) *slog.Logger {
+	var extra []slog.Handler
+	if telemetry.LogHandler != nil {
+		extra = append(extra, telemetry.LogHandler)
+	}
+	return platform.NewLogger(logOutput, cfg.Service.Name, version(), cfg.Log.Level, extra...)
+}
+
+// flushTelemetry sends the traces and logs still buffered, within
+// telemetryFlushTimeout, even after ctx has ended.
+func flushTelemetry(ctx context.Context, telemetry *platform.Telemetry, logger *slog.Logger) {
+	flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), telemetryFlushTimeout)
+	defer cancel()
+	if err := telemetry.Shutdown(flushCtx); err != nil {
+		logger.Warn("telemetry not all sent before shutdown", slog.Any("error", err))
+	}
+}
+
+// serveDebug serves pprof on cfg.DebugPort until ctx ends; the returned
+// channel closes when it has stopped. With no debug port it is closed at
+// once. Listening happens before it returns, so a port in use fails
+// startup.
+func serveDebug(ctx context.Context, cfg serverConfig) (<-chan struct{}, error) {
+	done := make(chan struct{})
+	if cfg.DebugPort == 0 {
+		close(done)
+		return done, nil
+	}
+	server := &http.Server{
+		Addr: ":" + strconv.Itoa(cfg.DebugPort), Handler: platform.DebugHandler(), ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+	}
+	var listenConfig net.ListenConfig
+	listener, err := listenConfig.Listen(ctx, "tcp", server.Addr)
+	if err != nil {
+		return nil, fmt.Errorf("debug port: %w", err)
+	}
+	go func() {
+		defer close(done)
+		_ = platform.Serve(ctx, server, listener, cfg.DrainTimeout)
+	}()
+	return done, nil
 }
 
 // newServer builds the HTTP server from the server block. It sets no write

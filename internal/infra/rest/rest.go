@@ -39,23 +39,27 @@ const headerRequestID = "X-Request-ID"
 // Controllers holds every controller the route table calls. A new
 // controller is a new field here, built in cmd/service.
 type Controllers struct {
-	Health *HealthController
-	Chat   *ChatController
-	Docs   *DocsController
-	Admin  *AdminController  // nil when the control plane is off: its routes are left out
-	Ledger *LedgerController // nil when the control plane is off: its routes are left out
-	Keys   *KeyAuth          // nil when the control plane is off: the gateway is open
-	Limits *RateLimit        // nil when the control plane is off: no rate limits
+	Health  *HealthController
+	Chat    *ChatController
+	Docs    *DocsController
+	Metrics *MetricsController
+	Admin   *AdminController  // nil when the control plane is off: its routes are left out
+	Ledger  *LedgerController // nil when the control plane is off: its routes are left out
+	Keys    *KeyAuth          // nil when the control plane is off: the gateway is open
+	Limits  *RateLimit        // nil when the control plane is off: no rate limits
 }
 
 // route is one endpoint: a method and path, and the controller function
-// that answers it. Quiet routes are left out of the access log (probes
-// call them every few seconds).
+// that answers it. Quiet routes are left out of the access log (probes and
+// scrapers call them every few seconds). Internal routes are for the
+// platform inside the network, refused at the edge and left out of the
+// API docs.
 type route struct {
-	Method  string
-	Path    string
-	Handler http.HandlerFunc
-	Quiet   bool
+	Method   string
+	Path     string
+	Handler  http.HandlerFunc
+	Quiet    bool
+	Internal bool
 }
 
 // NewHandler returns the service's HTTP handler: every route in the table,
@@ -81,6 +85,7 @@ func routes(c Controllers) []route { //nolint:varnamelen // c is read once per l
 		{Method: http.MethodPost, Path: "/v1/chat/completions", Handler: c.withKey(c.Chat.chatCompletions)},
 		{Method: http.MethodGet, Path: "/openapi.yaml", Handler: c.Docs.spec},
 		{Method: http.MethodGet, Path: "/docs", Handler: c.Docs.swaggerUI},
+		{Method: http.MethodGet, Path: "/metrics", Handler: c.Metrics.scrape, Quiet: true, Internal: true},
 	}
 	if c.Admin != nil {
 		guard := c.Admin.auth.guard

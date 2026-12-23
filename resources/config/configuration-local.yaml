@@ -19,9 +19,17 @@ log:
   # debug, info, warn or error.
   level: info
 
+telemetry:
+  # OTLP/HTTP URLs, path included, for traces and logs; empty turns that
+  # signal off. Metrics are scraped from GET /metrics on server.port.
+  traces_url: ""
+  logs_url: ""
+
 server:
   # Port to serve on inside the container.
   port: 8080
+  # pprof (/debug/pprof/) inside the network only; never published. 0 = off.
+  debug_port: 6060
   # The nginx edge's network (deploy/compose.yaml): from there, X-Real-IP
   # names the client, for the admin lockout and the access log.
   trusted_proxies: [172.30.89.0/24]
