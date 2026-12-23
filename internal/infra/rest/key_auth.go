@@ -6,8 +6,14 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/hammadallauddin/switchyard/internal/app/access"
 )
+
+// attrTeam names the calling team (its slug) on the request's span.
+const attrTeam = attribute.Key("switchyard.team")
 
 // notReadyRetryAfter is the Retry-After, in seconds, of a 503 sent before
 // the first access snapshot has loaded.
@@ -55,6 +61,7 @@ func (a *KeyAuth) guard(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, codeInvalidAPIKey, "invalid API key")
 			return
 		}
+		trace.SpanFromContext(r.Context()).SetAttributes(attrTeam.String(caller.Team.Slug))
 		next(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, caller)))
 	}
 }

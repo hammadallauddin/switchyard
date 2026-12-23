@@ -44,7 +44,7 @@ func price(input, output budget.Micros) budget.Price {
 
 func testCall() Call {
 	return Call{
-		Caller:    &access.Caller{KeyID: "key-1", Team: access.Team{ID: "team-1", BudgetMicros: 1_000_000}},
+		Caller:    &access.Caller{KeyID: "key-1", Team: access.Team{ID: "team-1", Slug: "support", BudgetMicros: 1_000_000}},
 		RequestID: "req-1",
 		Request:   chat.Request{Messages: []chat.Message{{Role: chat.RoleUser, Content: "12345678"}}}, // 10 tokens
 	}
@@ -72,6 +72,28 @@ type ledger struct {
 	committed []budget.Micros // actual costs
 	events    []usage.Event
 	deny      error
+	finished  []Finished      // what the observer was told
+	refused   []string        // teams whose budget refused a call
+	used      []budget.Micros // month totals reported, against usedOf
+	usedOf    budget.Micros   // the limit they were reported against
+}
+
+func (l *ledger) CallFinished(_ context.Context, call Finished) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.finished = append(l.finished, call)
+}
+
+func (l *ledger) BudgetRefused(_ context.Context, team string, _ error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.refused = append(l.refused, team)
+}
+
+func (l *ledger) BudgetUsed(_ context.Context, _ string, spent, limit budget.Micros) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.used, l.usedOf = append(l.used, spent), limit
 }
 
 func (l *ledger) Reserve(
@@ -101,6 +123,12 @@ func (l *ledger) Publish(_ context.Context, event usage.Event) {
 	l.events = append(l.events, event)
 }
 
+func (l *ledger) observed() ([]Finished, []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]Finished(nil), l.finished...), append([]string(nil), l.refused...)
+}
+
 func (l *ledger) tracker() *spending.Tracker {
 	return spending.NewTracker(l, spentSoFar(0), spending.Options{}, slog.New(slog.DiscardHandler))
 }
@@ -118,7 +146,9 @@ func (s spentSoFar) MonthToDate(context.Context, string, time.Time) (budget.Micr
 }
 
 func newService(router *fakeRouter, books *ledger) *Service {
-	return New(router, testRoute(), books.tracker(), books, time.Now, eventID)
+	return New(router, testRoute(), Deps{
+		Budget: books.tracker(), Usage: books, Observer: books, Now: time.Now, NewID: eventID,
+	})
 }
 
 func TestChat_ReservesTheCostliestEntryAndCommitsTheActualCostOnce(t *testing.T) {
@@ -156,6 +186,30 @@ func TestChat_BudgetExceeded(t *testing.T) {
 	require.ErrorIs(t, err, spending.ErrBudgetExceeded)
 	_, events := books.snapshot()
 	assert.Empty(t, events, "nothing was called, nothing to record")
+	finished, refused := books.observed()
+	assert.Empty(t, finished)
+	assert.Equal(t, []string{"support"}, refused, "the observer hears of the refusal, by team slug")
+}
+
+func TestChat_TellsTheObserverHowTheCallEnded(t *testing.T) {
+	t.Parallel()
+	books := &ledger{}
+	attempts := []routing.Attempt{{Provider: "primary", Status: 503}, {Provider: "secondary", Status: 200}}
+	router := &fakeRouter{result: routing.Result{Provider: "secondary", Model: "pro", Attempts: attempts}}
+	_, err := newService(router, books).Chat(t.Context(), testCall())
+	require.NoError(t, err)
+
+	finished, refused := books.observed()
+	assert.Empty(t, refused)
+	require.Len(t, finished, 1)
+	assert.Equal(t, "support", finished[0].Team)
+	assert.Equal(t, attempts, finished[0].Attempts)
+	assert.Equal(t, 200, finished[0].Event.Status)
+	assert.Equal(t, 1, finished[0].Event.FallbackCount)
+	books.mu.Lock()
+	defer books.mu.Unlock()
+	assert.Equal(t, books.reserved, books.used, "the month total the store reported at the reservation")
+	assert.Equal(t, budget.Micros(testCall().Caller.Team.BudgetMicros), books.usedOf)
 }
 
 func TestChat_ReleasesOnUpstreamFailure(t *testing.T) {
@@ -207,12 +261,13 @@ func TestChat_RecordsTheStatusAFailureGivesTheClient(t *testing.T) {
 func TestChat_WithoutACallerJustRoutes(t *testing.T) {
 	t.Parallel()
 	router := &fakeRouter{result: routing.Result{Provider: "primary"}}
-	service := New(router, testRoute(), nil, nil, time.Now, eventID)
+	service := New(router, testRoute(), Deps{Now: time.Now, NewID: eventID})
 	result, err := service.Chat(t.Context(), Call{Request: testCall().Request})
 	require.NoError(t, err)
 	assert.Equal(t, "primary", result.Provider)
 
-	_, err = New(&fakeRouter{err: errUpstream}, testRoute(), nil, nil, time.Now, eventID).Stream(t.Context(), Call{})
+	service = New(&fakeRouter{err: errUpstream}, testRoute(), Deps{Now: time.Now, NewID: eventID})
+	_, err = service.Stream(t.Context(), Call{})
 	require.ErrorIs(t, err, errUpstream)
 }
 

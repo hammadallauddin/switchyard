@@ -537,6 +537,12 @@ func TestE2E_RejectsBadConfig(t *testing.T) {
 		"no name":         {args: configFile("server:\n  port: 8080\n"), wantErr: "service.name"},
 		"no model chain":  {args: configFile("service:\n  name: x\nserver:\n  port: 8080\n"), wantErr: "model: "},
 		"bad level":       {args: configFile(valid + "log:\n  level: loud\n"), wantErr: "log.level"},
+		"debug port is the API port": {
+			args: configFile(valid + "  debug_port: 8080\n"), wantErr: "server.debug_port",
+		},
+		"bad traces URL": {
+			args: configFile(valid + "telemetry:\n  traces_url: tempo:4318\n"), wantErr: "telemetry.traces_url",
+		},
 		"negative retries": {
 			args: configFile(strings.Replace(valid, "routing:\n", "routing:\n  retries: -1\n", 1)), wantErr: "routing.retries",
 		},

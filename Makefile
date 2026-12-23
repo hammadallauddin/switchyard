@@ -16,13 +16,15 @@ IMAGE        ?= switchyard
 IMAGE_MAX_MB ?= 30
 # sqlc, run in Docker so nobody needs it installed.
 SQLC_IMAGE ?= sqlc/sqlc:1.30.0
+# promtool comes in the Prometheus image; keep in step with deploy/compose.yaml.
+PROMETHEUS_IMAGE ?= prom/prometheus:v3.17.0
 # Packages with integration tests (//go:build integration).
 INTEGRATION_PKGS = $(sort $(dir $(shell grep -rl --include='*_test.go' '^//go:build integration' internal)))
 # Where the acceptance tests point: tests/acceptance/config/configuration-$(ENV).yaml.
 ENV            ?= local
 TAVERN_VERSION ?= 4.0.2
 
-.PHONY: help all fmt tidy docs generate lint build docker up down secrets \
+.PHONY: help all fmt tidy docs generate lint build docker up down secrets check-observability \
 	test test-integration test-e2e test-acceptance acceptance-coverage cover clean
 
 # ---- Everyday ---------------------------------------------------------------
@@ -63,7 +65,7 @@ docker: ## Build the image; fail if it is over IMAGE_MAX_MB.
 	echo "image $(IMAGE): $$((size / 1000000)) MB (budget $(IMAGE_MAX_MB) MB)"; \
 	test $$size -le $$(($(IMAGE_MAX_MB) * 1000000))
 
-up: secrets ## Start the local stack (service, PostgreSQL, Kafka) on :8080; the Gemini key comes from .env.
+up: secrets ## Start the local stack on :8080 and Grafana on :3000; the Gemini key comes from .env.
 	docker compose -f deploy/compose.yaml up -d --build --wait
 
 down: ## Stop the local stack (data volumes are kept; add -v to docker compose to drop them).
@@ -80,10 +82,23 @@ secrets: ## Create the local stack's secrets in deploy/secrets/ (git-ignored) if
 		(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' > deploy/secrets/admin_token)
 	@test -s deploy/secrets/valkey_password || \
 		(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' > deploy/secrets/valkey_password)
-	@test -s deploy/secrets/valkey_users.acl || \
-		printf 'user default off\nuser switchyard on #%s ~ratelimit:* ~spend:* -@all +@read +@write +@scripting +@connection\n' \
+	@test -s deploy/secrets/valkey_exporter_password || \
+		(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' > deploy/secrets/valkey_exporter_password)
+	@printf '{"redis://exporter@valkey:6379":"%s"}' "$$(cat deploy/secrets/valkey_exporter_password)" \
+		> deploy/secrets/valkey_exporter.json
+	@# The ACL holds password hashes only; it is rebuilt each time from the password files.
+	@printf 'user default off\nuser switchyard on #%s ~ratelimit:* ~spend:* -@all +@read +@write +@scripting +@connection\nuser exporter on #%s -@all +hello +auth +ping +client|setname +info +slowlog|get +slowlog|len +latency|latest +latency|histogram +dbsize +select\n' \
 		"$$(tr -d '\n' < deploy/secrets/valkey_password | sha256sum | cut -d' ' -f1)" \
+		"$$(tr -d '\n' < deploy/secrets/valkey_exporter_password | sha256sum | cut -d' ' -f1)" \
 		> deploy/secrets/valkey_users.acl
+	@test -s deploy/secrets/grafana_admin_password || \
+		(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' > deploy/secrets/grafana_admin_password)
+
+check-observability: ## Check the Prometheus config and recording rules, and unit-test the SLO rules (promtool, in Docker).
+	MSYS_NO_PATHCONV=1 docker run --rm --entrypoint promtool -v "$(CURDIR)/deploy/prometheus:/etc/prometheus:ro" \
+		$(PROMETHEUS_IMAGE) check config /etc/prometheus/prometheus.yml
+	MSYS_NO_PATHCONV=1 docker run --rm --entrypoint promtool -v "$(CURDIR)/deploy/prometheus:/etc/prometheus:ro" \
+		-w /etc/prometheus/tests $(PROMETHEUS_IMAGE) test rules slo_test.yml
 
 # ---- Tests ------------------------------------------------------------------
 

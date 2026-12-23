@@ -15,6 +15,7 @@ import (
 // TestOpenAPI_RoutesMatchSpec keeps the generated api/openapi/switchyard.yaml
 // and the route table in step: each "METHOD /path" is in both or neither.
 // When it fails, a route has no swag comment, or make docs was not run.
+// Internal routes (GET /metrics) are not part of the API and not in it.
 func TestOpenAPI_RoutesMatchSpec(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "api", "openapi", "switchyard.yaml"))
@@ -33,7 +34,9 @@ func TestOpenAPI_RoutesMatchSpec(t *testing.T) {
 	table := routes(Controllers{Admin: &AdminController{auth: &AdminAuth{}}, Ledger: &LedgerController{}})
 	served := make([]string, 0, len(table))
 	for _, r := range table {
-		served = append(served, r.Method+" "+r.Path)
+		if !r.Internal {
+			served = append(served, r.Method+" "+r.Path)
+		}
 	}
 	slices.Sort(documented)
 	slices.Sort(served)

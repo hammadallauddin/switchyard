@@ -54,7 +54,7 @@ func testEvent() usage.Event {
 func TestPublisher_PublishesKeyedByTeamWithTheRequestID(t *testing.T) {
 	t.Parallel()
 	producer := &fakeProducer{}
-	publisher := New(producer, slog.New(slog.DiscardHandler))
+	publisher := New(producer, nil, slog.New(slog.DiscardHandler))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel() // the request is over; the event still goes
 	publisher.Publish(ctx, testEvent())
@@ -76,7 +76,7 @@ func TestPublisher_PublishesKeyedByTeamWithTheRequestID(t *testing.T) {
 func TestPublisher_DropsWhenTheBufferIsFull(t *testing.T) {
 	t.Parallel()
 	var logs bytes.Buffer
-	publisher := New(&fakeProducer{err: kgo.ErrMaxBuffered}, slog.New(slog.NewJSONHandler(&logs, nil)))
+	publisher := New(&fakeProducer{err: kgo.ErrMaxBuffered}, nil, slog.New(slog.NewJSONHandler(&logs, nil)))
 	publisher.Publish(t.Context(), testEvent())
 	assert.Equal(t, int64(1), publisher.Dropped())
 	assert.Contains(t, logs.String(), `"level":"ERROR"`)
@@ -86,7 +86,7 @@ func TestPublisher_DropsWhenTheBufferIsFull(t *testing.T) {
 func TestPublisher_DropsAnInvalidEvent(t *testing.T) {
 	t.Parallel()
 	producer := &fakeProducer{}
-	publisher := New(producer, slog.New(slog.DiscardHandler))
+	publisher := New(producer, nil, slog.New(slog.DiscardHandler))
 	bad := testEvent()
 	bad.TeamID = ""
 	publisher.Publish(t.Context(), bad)
@@ -96,8 +96,9 @@ func TestPublisher_DropsAnInvalidEvent(t *testing.T) {
 
 func TestPublisher_Flush(t *testing.T) {
 	t.Parallel()
-	require.NoError(t, New(&fakeProducer{}, slog.New(slog.DiscardHandler)).Flush(t.Context()))
-	require.ErrorIs(t, New(&fakeProducer{flushErr: errFlush}, slog.New(slog.DiscardHandler)).Flush(t.Context()), errFlush)
+	require.NoError(t, New(&fakeProducer{}, nil, slog.New(slog.DiscardHandler)).Flush(t.Context()))
+	broken := New(&fakeProducer{flushErr: errFlush}, nil, slog.New(slog.DiscardHandler))
+	require.ErrorIs(t, broken.Flush(t.Context()), errFlush)
 }
 
 func TestEncode_MatchesTheSchema(t *testing.T) {

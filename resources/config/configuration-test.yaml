@@ -20,9 +20,16 @@ log:
   # Quiet: tests only need warnings and errors.
   level: warn
 
+telemetry:
+  # Off: the e2e spec points its own instances at a recording server.
+  traces_url: ""
+  logs_url: ""
+
 server:
   # A fixed port the e2e spec calls.
   port: 18080
+  # Off; the e2e spec turns it on in its own config.
+  debug_port: 0
   # How long a client may take to send its request headers.
   read_header_timeout: 5s
   # How long a keep-alive connection may stay idle before it is closed.

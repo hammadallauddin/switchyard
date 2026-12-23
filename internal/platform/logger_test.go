@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
 // newLogger builds a gateway logger that writes to w, so tests can read it.
@@ -116,4 +117,38 @@ func TestNewLogger_FansOutToExtraHandlers(t *testing.T) {
 	var extra bytes.Buffer
 	NewLogger(io.Discard, "gateway", "dev", "info", slog.NewJSONHandler(&extra, nil)).Info("hello")
 	assert.Contains(t, extra.String(), "hello")
+}
+
+func TestNewLogger_ExtraHandlersSeeRedactedRecordsAtTheLevel(t *testing.T) {
+	t.Parallel()
+	var extra bytes.Buffer
+	logger := NewLogger(io.Discard, "gateway", "dev", "info", slog.NewJSONHandler(&extra, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
+	}))
+	logger.Debug("too quiet")
+	logger.With(slog.String("api_key", "sk-live")).Info("call",
+		slog.Group("upstream", slog.String("authorization", "Bearer x"), slog.Int("status", 200)))
+
+	lines := decodeLines(t, &extra)
+	require.Len(t, lines, 1, "the logger's level applies to every destination")
+	assert.Equal(t, redacted, lines[0]["api_key"])
+	assert.Equal(t, map[string]any{"authorization": redacted, "status": float64(200)}, lines[0]["upstream"])
+	assert.NotContains(t, extra.String(), "sk-live")
+}
+
+func TestLogger_AddsTraceIDInsideSpan(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	logger := newLogger(&buf, "info")
+	tracer := sdktrace.NewTracerProvider().Tracer("test")
+	ctx, span := tracer.Start(t.Context(), "request")
+	logger.InfoContext(ctx, "inside")
+	span.End()
+	logger.InfoContext(t.Context(), "outside")
+
+	lines := decodeLines(t, &buf)
+	require.Len(t, lines, 2)
+	assert.Equal(t, span.SpanContext().TraceID().String(), lines[0]["trace_id"])
+	assert.Equal(t, span.SpanContext().SpanID().String(), lines[0]["span_id"])
+	assert.NotContains(t, lines[1], "trace_id")
 }

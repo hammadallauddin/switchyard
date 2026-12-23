@@ -18,11 +18,12 @@
 |---|---|
 | `internal/platform`: config loading, secrets that never print, structured logging with redaction, health checks, graceful HTTP shutdown | Console |
 | Provider layer: a provider-neutral chat model, a provider factory, and Gemini, OpenAI-compatible and Anthropic adapters, each answering whole or streamed | |
-| The gateway: OpenAI-compatible `/v1/chat/completions` (whole or streamed) over one model chain, with retries, backoff, fallback and circuit breakers; Swagger docs generated from code | Observability stack, load and chaos tests |
+| The gateway: OpenAI-compatible `/v1/chat/completions` (whole or streamed) over one model chain, with retries, backoff, fallback and circuit breakers; Swagger docs generated from code | Load and chaos tests |
 | The control plane: an admin API (`/admin/v1`, bearer token, lockout and audit) for teams, their limits and budgets, and API keys (stored as hashes), in PostgreSQL; domain events relayed to Kafka through an outbox | |
 | Gateway policy: team API keys (an in-memory snapshot reloaded on change events), per-team rate limits and monthly budgets shared through Valkey, with a degraded mode when Valkey is down, and a usage event per call on Kafka | |
 | The ledger: every usage event read from Kafka into PostgreSQL (once each, by event ID), daily spend totals per team and model, spend reports on the admin API, budgets reseeded from it, raw events kept 90 days | |
-| A local Docker Compose stack: two service replicas behind an nginx edge, PostgreSQL, Kafka, Valkey; backup and restore scripts | |
+| Observability: Prometheus metrics, OpenTelemetry traces (across Kafka) and logs over OTLP; Grafana dashboards, two SLOs with burn-rate alerts, a runbook per alert; pprof on a debug port | |
+| A local Docker Compose stack: two service replicas behind an nginx edge, PostgreSQL, Kafka, Valkey, and Prometheus, Loki, Tempo and Grafana with exporters; backup and restore scripts | |
 | The service binary (`cmd/service`): one config file per profile, a mock LLM provider with fault injection, e2e and YAML acceptance tests, a 17 MB image | |
 | CI: lint, unit and e2e tests, SonarQube quality gate (≥ 80% coverage), image, secret, dependency and code security scans | |
 
@@ -67,6 +68,7 @@ Planned; each feature will be proven by an automated scenario test:
 | Config | YAML (`go.yaml.in/yaml/v3`), unknown keys rejected |
 | Data | PostgreSQL (pgx, sqlc, goose), Kafka (franz-go; `apache/kafka-native` locally), Valkey (go-redis) |
 | Edge | nginx |
+| Observability | Prometheus (`client_golang`), OpenTelemetry (traces and logs over OTLP/HTTP), Loki, Tempo, Grafana |
 | Tests | `testing` + testify; `httptest` fakes for providers; Testcontainers for PostgreSQL, Kafka and Valkey |
 | Containers | one multi-stage Dockerfile; distroless, non-root run image |
 | Quality | golangci-lint v2 (`default: all`), SonarQube Cloud, Trivy, gitleaks, govulncheck, CodeQL, Dependabot |
@@ -119,9 +121,9 @@ cd switchyard
 make all
 
 # Run the local stack in Docker Compose: two service replicas behind an
-# nginx edge on :8080, PostgreSQL, Kafka and Valkey.
+# nginx edge on :8080, PostgreSQL, Kafka, Valkey, and Grafana on :3000.
 # .env (git-ignored) holds GEMINI_API_KEY=<your key>; Gemini's free tier is enough.
-# The database and Valkey passwords and the admin token are generated into deploy/secrets/.
+# Passwords and the admin token are generated into deploy/secrets/.
 make up        # make down stops it
 ```
 
@@ -191,6 +193,184 @@ Secrets (provider API keys, later database passwords) never go in config files, 
 | CI | GitHub Actions secrets |
 | deployed environments (later) | the platform's secret store, injected as env vars |
 
+## Observability
+
+The local stack runs Prometheus, Loki, Tempo and Grafana next to the service. The service sends traces and logs over OTLP straight to Tempo and Loki, and Prometheus scrapes `/metrics` from every replica and from the exporters (PostgreSQL, Valkey, Kafka, cAdvisor). There is no collector. Seven days of each are kept.
+
+| What | Where |
+|---|---|
+| Grafana: dashboards, Explore, alerts | <http://localhost:3000>: user `admin`, password in `deploy/secrets/grafana_admin_password` |
+| Prometheus | <http://localhost:9090> |
+| `/metrics` | each replica's API port, inside the network only (the edge answers 404) |
+| pprof | each replica's `server.debug_port` (6060), inside the network only (below) |
+
+**Dashboards** (folder *Switchyard*): **overview** (SLOs, traffic, warnings and errors from the logs), **gateway** (calls by team, provider latency and attempts, fallbacks, breakers, tokens, spend, refusals), **control plane** (admin API, outbox, key snapshots), **ledger** (consumer lag, stored events, store time, retention) and **infrastructure** (containers, PostgreSQL, Valkey, Kafka, the Go runtime).
+
+**Following one request.** Every signal carries the trace ID. A dot (exemplar) on a latency panel opens that request's trace in Tempo. The trace shows the request (`POST /v1/chat/completions`, with the calling team as `switchyard.team`), each provider attempt (`chat <model>`, with the provider, retry number, response model, token counts and, on failure, `error.type`), providers skipped for an open breaker (events on the request) and the ledger storing its usage event (`process switchyard.usage.v1`), joined across Kafka. From a span, *Logs for this span* opens its log lines in Loki, and a log line's *Open trace* goes back. A caller that sends a W3C `traceparent` header gets its own trace continued. No span or log line holds prompt or completion text.
+
+**Metrics.** All are prefixed `switchyard_`. Team labels are the team's slug and route labels the route pattern (never a raw path).
+
+| Area | Metrics |
+|---|---|
+| HTTP, every request | `http_requests_total{route,method,status}`, `http_request_duration_seconds{route,method}`, `inflight_requests` |
+| Gateway | `gateway_overhead_seconds` (time outside the router: key check, rate limit, budget, encoding), `requests_total{team,provider,model,status}`, `request_duration_seconds{provider}`, `tokens_total{team,provider,direction}`, `cost_micros_total{team,provider}`, `provider_attempts_total{provider,outcome}`, `fallbacks_total{from,to}`, `breaker_state{provider}` |
+| Refusals and budgets | `ratelimit_rejections_total{team}`, `ratelimit_errors_total`, `budget_rejections_total{team,reason}`, `budget_used_ratio{team}` (this month, spent or reserved), `budget_degraded` |
+| Keys and events | `policy_active_keys`, `policy_snapshot_age_seconds`, `outbox_events_published_total`, `outbox_publish_failures_total`, `usage_events_dropped_total`, `admin_auth_failures_total` |
+| Ledger | `ledger_events_total{result}` (inserted, duplicate, invalid), `ledger_store_errors_total`, `ledger_store_duration_seconds`, `ledger_retention_deleted_total`, `ledger_retention_runs_total{result}` |
+
+Kafka consumer lag comes from kafka-exporter (`kafka_consumergroup_lag{consumergroup="switchyard-ledger"}`). Recording rules in `deploy/prometheus/rules/` precompute what dashboards and alerts read.
+
+**SLOs**, over 30 days, on `POST /v1/chat/completions`:
+
+| SLO | Objective | Bad event |
+|---|---|---|
+| Availability | 99.9% | an answer with a 5xx status (a 429 from a rate limit or budget is a good answer) |
+| Gateway overhead | 99% | a served request that spent over 10ms in the gateway itself |
+
+Each is alerted on by burn rate (how fast the error budget is being spent): above 14.4 over both 1h and 5m pages (the month's budget gone in 2 days), above 6 over both 6h and 30m warns. `make check-observability` unit-tests these rules with promtool.
+
+**Alerts** are Grafana's (`deploy/grafana/provisioning/alerting/`): the SLO burns, a replica down, a container restarting, an open breaker, a team at 80% and 100% of its budget, the budget store degraded, dropped usage events, ledger lag and store errors, outbox failures, a stale key snapshot, admin login failures, failed retention and PostgreSQL, Valkey or Kafka down. Each links its runbook below. They all go to one webhook:
+
+```sh
+ALERT_WEBHOOK_URL=https://hooks.example.com/... make up   # Slack, PagerDuty, Opsgenie and most chat tools take a webhook
+```
+
+Without it, alerts still show under *Alerting* in Grafana, and sending them fails.
+
+**Profiling.** pprof is on `server.debug_port`, never published. From the Compose network:
+
+```sh
+MSYS_NO_PATHCONV=1 docker run --rm --network switchyard_default -v "$PWD:/out" curlimages/curl:8.24.0 \
+  -so /out/heap.pprof http://switchyard:6060/debug/pprof/heap
+go tool pprof -http=:8081 heap.pprof
+```
+
+**Configuration.** `telemetry.traces_url` and `telemetry.logs_url` are full OTLP/HTTP URLs. Leave one empty to turn that signal off; the test profile turns both off. `server.debug_port: 0` turns pprof off.
+
+## Runbooks
+
+Each alert links here. Open the dashboard named in each runbook, then use traces and logs to go from the symptom to the cause. Commands assume the local stack (`docker compose -f deploy/compose.yaml ...`, shortened to `compose`).
+
+### Switchyard down
+
+A replica has not answered Prometheus for 2 minutes. The other replica keeps serving.
+
+1. `compose ps switchyard` and `compose logs --tail=100 switchyard`: a crash, a config error (the service logs which file it loaded and why it stopped), or an out-of-memory kill (memory on the *infrastructure* dashboard against the 256 MB limit).
+2. A replica that runs but is not ready answers `GET /ready` with 503 until its database is reachable and its first key snapshot is loaded. Check PostgreSQL ([Dependency down](#dependency-down)).
+3. Fix the cause, then `compose up -d switchyard`.
+
+### Error budget burn
+
+Too many chat requests end in a 5xx. Fast burn pages, slow burn warns.
+
+1. *Overview*: which status codes. *Gateway*: attempts by provider and outcome, and breaker states.
+2. Open a failing request's trace from a latency exemplar, or search Tempo for `{ status = error }`. Each attempt's `error.type` holds the provider's status, `timeout` or `_OTHER`.
+3. Usual causes: every chain entry failing (a provider outage or exhausted quota: add or reorder entries in the `model:` chain), `budget_unavailable` while Valkey is down ([Budget store degraded](#budget-store-degraded)), or no key snapshot yet on a new replica.
+
+### Gateway overhead
+
+Too many served requests spend over 10ms in the gateway itself (key check, rate limit, budget, encoding), not counting the provider's time.
+
+1. *Gateway*: overhead p50 and p99. Open a slow one's trace: the request span minus its attempt spans is the overhead.
+2. Valkey is on the path of every call (rate limit and budget). Check its latency and memory on *infrastructure*.
+3. CPU throttling (CPU against the limit of 1 per replica) or long GC pauses (*infrastructure*, Go runtime). Add a replica, or raise the CPU limit.
+
+### Container restarting
+
+A container restarted at least twice in 15 minutes. Every service restarts by itself unless it was stopped, so a crash loop shows up here and not as a stopped container.
+
+1. `compose ps` shows which one, and `compose logs --tail=200 <service>` shows why it exits. For an out-of-memory kill, compare memory on *infrastructure* with the service's `mem_limit`.
+2. Fix the cause. For a Switchyard replica, that is usually a config error or an unreachable dependency at startup.
+
+### Team budget nearly spent
+
+A team has spent or reserved over 80% of its monthly budget. This is an early warning for its owners: calls still work.
+
+1. *Gateway*: budget used by team, and spend per hour by team, show how fast it is going. `GET /admin/v1/spend/month-to-date?team=<id>` gives the exact figure.
+2. If the spending is expected, raise the budget with `PATCH /admin/v1/teams/{id}`. Otherwise find the caller from the team's keys (`GET /admin/v1/keys/last-used`).
+
+### Team budget spent
+
+A team has reached its monthly budget. Its calls are refused with 429 `budget_exceeded` until the month ends (UTC) or its budget is raised.
+
+1. As in [Team budget nearly spent](#team-budget-nearly-spent). A raised budget applies to the next call.
+
+### Provider breaker open
+
+A provider instance's breaker has been open for over a minute: it failed 5 calls in a row with retryable errors, so its traffic goes to the next chain entry. Every 30 seconds one trial call is let through.
+
+1. *Gateway*: that provider's attempts by outcome. In its attempt spans, `error.type` 429 means quota and 5xx means the provider is failing.
+2. Check the provider's status page, and the key's quota (Gemini's free tier runs out).
+3. It closes by itself after a successful trial. If it stays open, rotate the key or move the entry down the chain.
+
+### Budget store degraded
+
+A replica cannot reach Valkey. Rate limits let calls through, and budgets are enforced from the replica's share of what each team had left. A team whose spend is unknown is refused with 503 `budget_unavailable`.
+
+1. [Dependency down](#dependency-down) for Valkey: `compose ps valkey`, `compose logs valkey`.
+2. Once Valkey is back, the replicas use it again on the next call. A team's month counter missing from Valkey is seeded from the ledger.
+
+### Usage events dropped
+
+Usage events did not reach Kafka: the client's buffer was full (an error log line) or an event was invalid (a warning). Each drop is logged as `usage event dropped` with the request ID. Dropped calls are missing from the ledger and spend reports, though their cost was charged to the team's budget in Valkey.
+
+1. Kafka first ([Dependency down](#dependency-down)). In Loki: `{service_name="switchyard"} |= "usage event dropped"`.
+2. Dropped events cannot be replayed. Note the time range for whoever reads that month's reports.
+
+### Ledger lag
+
+The ledger has been over 1,000 usage events behind for 5 minutes. Spend reports lag behind real use, but budgets do not, because they are enforced in Valkey.
+
+1. *Ledger*: store errors and store duration. A failing store retries the same event and the lag grows ([Ledger store errors](#ledger-store-errors)).
+2. No store errors but still behind: a traffic spike. The replicas share the topic's 3 partitions, so at most 3 consumers help.
+
+### Ledger store errors
+
+The ledger cannot write usage events to PostgreSQL. It retries each event with backoff and never skips one, so nothing is lost while it waits.
+
+1. [Dependency down](#dependency-down) for PostgreSQL. Check connections and transactions on *infrastructure*.
+2. In Loki: `{service_name="switchyard"} |= "usage event not stored"` gives the error.
+
+### Outbox publish failures
+
+Domain events (team and key changes) are not reaching Kafka. They stay in the outbox table and are retried, so none are lost. Gateways still reload keys every 30 seconds, so changes take effect within that time instead of about a second.
+
+1. Kafka ([Dependency down](#dependency-down)). The relay resumes by itself.
+
+### Key snapshot stale
+
+A replica has not reloaded its team keys for over 2 minutes (it reloads on every change and every 30 seconds). It keeps serving its last snapshot, so **keys revoked since then still work on that replica**.
+
+1. In Loki: `{service_name="switchyard"} |= "access snapshot reload failed"` gives the error. Usually PostgreSQL is down ([Dependency down](#dependency-down)).
+2. If a revocation must take effect now, stop that replica (`compose stop` or scale down) until it can reload.
+
+### Admin auth failures
+
+Over 20 failed admin logins in 5 minutes: a misconfigured client or someone guessing the token. Each client IP is locked out after `controlplane.admin_max_failures` failures, and every failure is audited in PostgreSQL.
+
+1. In Loki: `{service_name="switchyard"} |= "admin login failed"` gives the `client_ip`.
+2. A known client: fix its token. Otherwise block the address at the edge, and rotate the admin token: replace `deploy/secrets/admin_token`, then `compose up -d --force-recreate switchyard`.
+
+### Retention failed
+
+The daily deletion of raw usage events older than `ledger.retention.keep` failed. Nothing is lost. Old events just stay longer.
+
+1. In Loki: `{service_name="switchyard"} |= "usage retention failed"` gives the error. Usually PostgreSQL.
+2. It runs again at the next interval and when a replica starts.
+
+### Dependency down
+
+PostgreSQL, Valkey or Kafka, or its exporter, is not answering.
+
+| Down | Effect |
+|---|---|
+| PostgreSQL | admin API errors; key reloads fail (snapshots kept); the ledger waits and lags; replicas report not ready |
+| Valkey | rate limits let calls through; budgets degraded ([Budget store degraded](#budget-store-degraded)) |
+| Kafka | usage events buffer, then drop; outbox and key-change events wait; the ledger stops |
+
+1. `compose ps` and `compose logs --tail=100 <postgres|valkey|kafka>`. If only the exporter is down (`up{job="postgres"}` is 0 but the database answers), restart the exporter.
+2. `compose up -d <service>`. The service reconnects by itself. For PostgreSQL data loss, see [Backup and restore](#backup-and-restore).
+
 ## Testing
 
 | Level | Command | Needs Docker |
@@ -202,6 +382,7 @@ Secrets (provider API keys, later database passwords) never go in config files, 
 | Acceptance (YAML, pytest + Tavern) against a running service | `make test-acceptance ENV=local` | yes |
 | Acceptance coverage: every documented response code has an acceptance test (nothing runs) | `make acceptance-coverage` | no |
 | Coverage (fails under 80%) | `make cover` | no |
+| Prometheus config and SLO rule tests (promtool) | `make check-observability` | yes |
 | Everything a PR needs (all of the above that don't need Docker) | `make all` | no |
 | Unit tests with the race detector, in a container | `docker build --target tests .` | yes |
 
@@ -231,15 +412,16 @@ internal/infra/outboxrelay/      relays outbox rows to Kafka
 internal/infra/changefeed/       turns tenancy events on Kafka into key reloads
 internal/infra/valkey/           rate-limit and spend counters (Lua scripts)
 internal/infra/usagefeed/        publishes usage events to Kafka, and reads them into the ledger
+internal/infra/metrics/          Prometheus metrics: implements the observers app and rest declare
 internal/integrations/anthropic/ Anthropic Messages adapter
 internal/integrations/gemini/    Google Gemini adapter
 internal/integrations/openaicompat/  OpenAI and OpenAI-compatible adapter
 internal/mock/llm/               the stand-in provider: fake APIs, request counts, fault injection (mock servers live under internal/mock/)
-internal/platform/               shared plumbing: config, secrets, logging, health, graceful shutdown
+internal/platform/               shared plumbing: config, secrets, logging, telemetry, health, graceful shutdown
 resources/config/                one config file per profile: configuration-<profile>.yaml
 resources/database/              migrations and sqlc queries
 resources/schemas/               JSON Schemas of the Kafka events
-deploy/                          Docker Compose, the nginx edge config
+deploy/                          Docker Compose, the nginx edge; Prometheus, Loki, Tempo and Grafana config
 scripts/ops/                     database backup and restore
 tests/acceptance/                YAML acceptance tests and their per-environment configs
 docs/adding-code.md              recipes: adding an endpoint, a domain concept, a provider, a table

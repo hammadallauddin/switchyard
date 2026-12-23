@@ -117,7 +117,7 @@ func (t *Tracker) Reserve(ctx context.Context, teamID string, limit, amount budg
 	if outcome == Denied {
 		return nil, ErrBudgetExceeded
 	}
-	return &Reservation{tracker: t, key: key, amount: amount}, nil
+	return &Reservation{tracker: t, key: key, amount: amount, total: total}, nil
 }
 
 // seedAndRetry creates the month's counter from the spend source, then
@@ -160,7 +160,7 @@ func (t *Tracker) reserveLocally(
 		return nil, ErrBudgetExceeded
 	}
 	state.pending += amount
-	return &Reservation{tracker: t, key: key, amount: amount, local: true}, nil
+	return &Reservation{tracker: t, key: key, amount: amount, local: true, total: state.known + state.pending}, nil
 }
 
 // remember records the store's total for key and that the store answers.
@@ -223,8 +223,14 @@ type Reservation struct {
 	key     string
 	amount  budget.Micros
 	local   bool
+	total   budget.Micros // the month's spend with this reservation, as known when made
 	once    sync.Once
 }
+
+// MonthTotal is the team's spend this month, reservations in flight
+// included, as known when this one was made; 0 when the team has no
+// budget.
+func (r *Reservation) MonthTotal() budget.Micros { return r.total }
 
 // Commit replaces the reservation with what the call really cost, in the
 // month it was reserved in.

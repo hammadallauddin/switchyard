@@ -1,0 +1,57 @@
+# promtool unit tests of the SLO recording rules (make check-observability).
+
+rule_files:
+  - ../rules/switchyard.yml
+
+evaluation_interval: 1m
+fuzzy_compare: true # ratios are floats
+
+tests:
+  # 1,000 requests a minute, 10 of them 5xx: a 1% error ratio, ten times
+  # the 0.1% budget, so a burn rate of 10.
+  - interval: 1m
+    input_series:
+      - series: 'switchyard_http_requests_total{route="/v1/chat/completions",status="200",instance="a"}'
+        values: '0+990x70'
+      - series: 'switchyard_http_requests_total{route="/v1/chat/completions",status="502",instance="a"}'
+        values: '0+10x70'
+      - series: 'switchyard_http_requests_total{route="/health",status="500",instance="a"}'
+        values: '0+100x70' # other routes are not in the SLO
+    promql_expr_test:
+      - expr: slo:switchyard_chat_errors:ratio_rate5m
+        eval_time: 1h
+        exp_samples:
+          - labels: 'slo:switchyard_chat_errors:ratio_rate5m'
+            value: 0.01
+      - expr: slo:switchyard_availability:burn_rate1h
+        eval_time: 1h
+        exp_samples:
+          - labels: 'slo:switchyard_availability:burn_rate1h'
+            value: 10
+
+  # No 5xx at all: the ratio is 0, not missing.
+  - interval: 1m
+    input_series:
+      - series: 'switchyard_http_requests_total{route="/v1/chat/completions",status="200",instance="a"}'
+        values: '0+100x70'
+    promql_expr_test:
+      - expr: slo:switchyard_chat_errors:ratio_rate5m
+        eval_time: 1h
+        exp_samples:
+          - labels: 'slo:switchyard_chat_errors:ratio_rate5m'
+            value: 0
+
+  # 100 served requests a minute, half of them over 10ms: 50% slow, fifty
+  # times the 1% budget.
+  - interval: 1m
+    input_series:
+      - series: 'switchyard_gateway_overhead_seconds_bucket{le="0.01",instance="a"}'
+        values: '0+50x70'
+      - series: 'switchyard_gateway_overhead_seconds_count{instance="a"}'
+        values: '0+100x70'
+    promql_expr_test:
+      - expr: slo:switchyard_overhead:burn_rate30m
+        eval_time: 1h
+        exp_samples:
+          - labels: 'slo:switchyard_overhead:burn_rate30m'
+            value: 50

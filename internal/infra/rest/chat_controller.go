@@ -38,12 +38,22 @@ type completer interface {
 // answered, and the X-Switchyard-Provider header the provider instance.
 type ChatController struct {
 	completions completer
+	observer    GatewayObserver // nil tells no one
 	log         *slog.Logger
 }
 
-// NewChatController returns the chat controller over completions.
-func NewChatController(completions completer, log *slog.Logger) *ChatController {
-	return &ChatController{completions: completions, log: log}
+// NewChatController returns the chat controller over completions; observer
+// (nil for none) is told each served request's overhead.
+func NewChatController(completions completer, observer GatewayObserver, log *slog.Logger) *ChatController {
+	return &ChatController{completions: completions, observer: observer, log: log}
+}
+
+// served reports a served request's overhead: its time so far, less the
+// time the router spent upstream.
+func (c *ChatController) served(ctx context.Context, upstream time.Duration) {
+	if c.observer != nil {
+		c.observer.Overhead(ctx, time.Since(arrivedAt(ctx))-upstream)
+	}
 }
 
 // chatCompletions answers POST /v1/chat/completions, streamed or not.
@@ -110,6 +120,7 @@ func (c *ChatController) chatCompletions(w http.ResponseWriter, r *http.Request)
 		}},
 		Usage: toWireUsage(result.Response.Usage),
 	})
+	c.served(r.Context(), result.Upstream)
 }
 
 // stream answers with server-sent events. Once the first chunk is sent the
@@ -153,6 +164,9 @@ func (c *ChatController) stream(w http.ResponseWriter, r *http.Request, call com
 		}
 		if events.Data(out) != nil {
 			return // the client left; returning cancels the upstream call
+		}
+		if out.Choices[0].Delta.Role != "" { // the first chunk is out: the time to it is what counts
+			c.served(r.Context(), stream.Upstream)
 		}
 		if chunk.FinishReason != "" {
 			_ = events.Done()

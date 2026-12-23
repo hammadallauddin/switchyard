@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -42,6 +43,7 @@ import (
 	"github.com/hammadallauddin/switchyard/internal/app/spending"
 	"github.com/hammadallauddin/switchyard/internal/domain/policy"
 	"github.com/hammadallauddin/switchyard/internal/infra/changefeed"
+	"github.com/hammadallauddin/switchyard/internal/infra/metrics"
 	"github.com/hammadallauddin/switchyard/internal/infra/outboxrelay"
 	"github.com/hammadallauddin/switchyard/internal/infra/postgres"
 	"github.com/hammadallauddin/switchyard/internal/infra/rest"
@@ -56,6 +58,13 @@ import (
 
 // usageFlushTimeout bounds how long shutdown waits for usage events to send.
 const usageFlushTimeout = 5 * time.Second
+
+// telemetryFlushTimeout bounds how long shutdown waits for buffered traces
+// and logs to send.
+const telemetryFlushTimeout = 5 * time.Second
+
+// tracerName is the instrumentation scope of the service's spans.
+const tracerName = "github.com/hammadallauddin/switchyard"
 
 // errKeysNotLoaded fails readiness until the gateway has its first key snapshot.
 var errKeysNotLoaded = errors.New("team keys not loaded yet")
@@ -80,11 +89,13 @@ func main() {
 // logOutput. args may hold -config <path>; without it the PROFILE env var
 // picks the file. getenv supplies secrets. The steps, in order:
 //
-//  1. Config and logger. A config error is returned, not logged, because
-//     the logger is built from the config.
+//  1. Config, telemetry (traces and logs over OTLP, a metrics registry)
+//     and the logger. A config error is returned, not logged, because the
+//     logger is built from the config.
 //  2. Resources: every outside system the service talks to (openResources).
 //  3. Services, each given the resources it needs (newServices).
-//  4. The HTTP server: port and timeouts (newServer).
+//  4. The HTTP server: port and timeouts (newServer); pprof on the debug
+//     port, when set.
 //  5. Background work (the outbox relay, the key sync) starts beside the
 //     server.
 //  6. Serve, then shut down gracefully (serve); stop the background work
@@ -97,7 +108,13 @@ func Run(ctx context.Context, logOutput io.Writer, args []string, getenv func(st
 	if err != nil {
 		return err
 	}
-	logger := platform.NewLogger(logOutput, cfg.Service.Name, version(), cfg.Log.Level)
+	telemetry, err := platform.SetupTelemetry(ctx, cfg.Service.Name, version(), cfg.Telemetry.endpoints())
+	if err != nil {
+		return err
+	}
+	logger := newLogger(logOutput, cfg, telemetry)
+	defer flushTelemetry(ctx, telemetry, logger)
+	registry := platform.NewMetricsRegistry()
 
 	res, err := openResources(ctx, cfg, logger, getenv)
 	if err != nil {
@@ -105,12 +122,23 @@ func Run(ctx context.Context, logOutput io.Writer, args []string, getenv func(st
 	}
 	defer res.close()
 
-	svc, err := newServices(cfg, res, logger, getenv)
+	svc, err := newServices(cfg, res, logger, getenv, observers{
+		gateway: metrics.NewGateway(registry), controlPlane: metrics.NewControlPlane(registry),
+		tracing: rest.Tracing{Tracer: telemetry.Tracer.Tracer(tracerName), Propagator: telemetry.Propagator},
+	})
 	if err != nil {
 		return err
 	}
+	metrics.RegisterGatewayState(registry, svc.gatewayState())
 	health := platform.NewHealth(svc.ready(res))
-	server := newServer(cfg.Server, rest.NewHandler(logger, svc.controllers(health, logger)))
+	controllers := svc.controllers(health, logger)
+	controllers.Metrics = rest.NewMetricsController(platform.MetricsHandler(registry))
+	server := newServer(cfg.Server, rest.NewHandler(logger, controllers))
+	debugDone, err := serveDebug(ctx, cfg.Server)
+	if err != nil {
+		return err
+	}
+	defer func() { <-debugDone }()
 	stopBackground := svc.startBackground(ctx)
 
 	logger.Info("listening", slog.Int("port", cfg.Server.Port), slog.String("config", cfg.source),
@@ -318,18 +346,37 @@ type services struct {
 	// deletes the ledger's old raw events.
 	usageConsumer *usagefeed.Consumer
 	retention     *retention.Job
-	logger        *slog.Logger
+	// budget is each team's monthly spend, shared through Valkey.
+	budget *spending.Tracker
+	// gatewayMetrics observes requests, calls and refusals for Prometheus.
+	gatewayMetrics *metrics.Gateway
+	// tracing traces requests, provider attempts and the ledger's work.
+	tracing rest.Tracing
+	logger  *slog.Logger
+}
+
+// observers are the metrics and traces the services report to.
+type observers struct {
+	gateway      *metrics.Gateway
+	controlPlane *metrics.ControlPlane
+	tracing      rest.Tracing
 }
 
 // newServices builds the services, injecting the resources each one needs.
-func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(string) string) (services, error) {
+func newServices(
+	cfg config, res *resources, logger *slog.Logger, getenv func(string) string, observed observers,
+) (services, error) {
+	routerOptions := cfg.routerOptions()
+	routerOptions.Tracer = observed.tracing.Tracer
 	svc := services{
-		router: routing.New(res.providers, cfg.routerOptions()),
-		route:  cfg.route(),
-		logger: logger,
+		router:         routing.New(res.providers, routerOptions),
+		route:          cfg.route(),
+		gatewayMetrics: observed.gateway,
+		tracing:        observed.tracing,
+		logger:         logger,
 	}
 	if !cfg.ControlPlane.Enabled {
-		svc.completions = completion.New(svc.router, svc.route, nil, nil, time.Now, newID)
+		svc.completions = completion.New(svc.router, svc.route, completion.Deps{Now: time.Now, NewID: newID})
 		return svc, nil
 	}
 	token, err := platform.LoadSecret(getenv, cfg.ControlPlane.AdminTokenVar)
@@ -338,12 +385,13 @@ func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(st
 	}
 	repository := postgres.NewRepository(res.pool)
 	if svc.adminAuth, err = rest.NewAdminAuth(
-		token, cfg.ControlPlane.AdminMaxFailures, repository, time.Now, logger,
+		token, cfg.ControlPlane.AdminMaxFailures, observed.controlPlane.Auditor(repository), time.Now, logger,
 	); err != nil {
 		return services{}, fmt.Errorf("controlplane: %w", err)
 	}
 	svc.admin = admin.NewService(repository, repository, time.Now, newID, rand.Reader)
-	svc.relay = outboxrelay.New(postgres.NewOutbox(res.pool, time.Now), res.kafka, outboxrelay.Options{
+	outbox := postgres.NewOutbox(res.pool, time.Now)
+	svc.relay = outboxrelay.New(outbox, observed.controlPlane.Producer(res.kafka), outboxrelay.Options{
 		Interval: cfg.ControlPlane.OutboxInterval, BatchSize: cfg.ControlPlane.OutboxBatchSize,
 	}, logger)
 	svc.keys = &access.Store{}
@@ -355,16 +403,39 @@ func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(st
 	svc.ledger = postgres.NewLedger(res.pool, time.Now)
 	// A month's counter missing from Valkey (expired, or lost with Valkey's
 	// data) starts from what the ledger has recorded.
-	tracker := spending.NewTracker(valkey.NewSpendCounter(res.valkey), svc.ledger, spending.Options{
+	svc.budget = spending.NewTracker(valkey.NewSpendCounter(res.valkey), svc.ledger, spending.Options{
 		Replicas: cfg.ControlPlane.GatewayReplicas, Now: time.Now,
 	}, logger)
-	svc.usage = usagefeed.New(res.kafka, logger)
-	svc.usageConsumer = usagefeed.NewConsumer(res.ledgerFeed, svc.ledger, usagefeed.ConsumerOptions{}, logger)
-	svc.retention = retention.New(svc.ledger, retention.Options{
+	svc.usage = usagefeed.New(res.kafka, observed.tracing.Propagator, logger)
+	svc.usageConsumer = usagefeed.NewConsumer(res.ledgerFeed, observed.controlPlane.LedgerStore(svc.ledger),
+		usagefeed.ConsumerOptions{
+			Observer: observed.controlPlane, Tracer: observed.tracing.Tracer, Propagator: observed.tracing.Propagator,
+		}, logger)
+	svc.retention = retention.New(observed.controlPlane.Pruner(svc.ledger), retention.Options{
 		Keep: cfg.Ledger.Retention.Keep, Every: cfg.Ledger.Retention.Every, BatchSize: cfg.Ledger.Retention.BatchSize,
 	}, logger)
-	svc.completions = completion.New(svc.router, svc.route, tracker, svc.usage, time.Now, newID)
+	svc.completions = completion.New(svc.router, svc.route, completion.Deps{
+		Budget: svc.budget, Usage: svc.usage, Observer: observed.gateway, Now: time.Now, NewID: newID,
+	})
 	return svc, nil
+}
+
+// gatewayState is what the gateway metrics read at scrape time; with the
+// control plane off, only the breakers.
+func (s services) gatewayState() metrics.GatewayState {
+	state := metrics.GatewayState{Breakers: s.router.BreakerStates, Now: time.Now}
+	if s.budget != nil {
+		state.BudgetDegraded = s.budget.Degraded
+		state.SnapshotLoadedAt = s.keys.LoadedAt
+		state.ActiveKeys = func() int {
+			if snapshot := s.keys.Current(); snapshot != nil {
+				return snapshot.Len()
+			}
+			return 0
+		}
+		state.UsageDropped = s.usage.Dropped
+	}
+	return state
 }
 
 // ready is the readiness check: the resources answer and, with the control
@@ -384,15 +455,17 @@ func (s services) ready(res *resources) func(context.Context) error {
 // controllers builds the HTTP controllers over the services.
 func (s services) controllers(health *platform.Health, logger *slog.Logger) rest.Controllers {
 	controllers := rest.Controllers{
-		Health: rest.NewHealthController(health),
-		Chat:   rest.NewChatController(s.completions, logger),
-		Docs:   rest.NewDocsController(),
+		Requests: s.gatewayMetrics,
+		Tracing:  s.tracing,
+		Health:   rest.NewHealthController(health),
+		Chat:     rest.NewChatController(s.completions, s.gatewayMetrics, logger),
+		Docs:     rest.NewDocsController(),
 	}
 	if s.admin != nil {
 		controllers.Admin = rest.NewAdminController(s.admin, s.adminAuth, time.Now, logger)
 		controllers.Ledger = rest.NewLedgerController(s.ledger, s.admin, time.Now, logger)
 		controllers.Keys = rest.NewKeyAuth(s.keys, time.Now)
-		controllers.Limits = rest.NewRateLimit(s.limiter, logger)
+		controllers.Limits = rest.NewRateLimit(s.limiter, s.gatewayMetrics, logger)
 	}
 	return controllers
 }
@@ -431,6 +504,51 @@ func (s services) startBackground(ctx context.Context) (stop func()) {
 // land at the end of their primary-key index.
 func newID() string {
 	return uuid.Must(uuid.NewV7()).String()
+}
+
+// newLogger is the service's logger: JSON to logOutput and, when logs are
+// exported, to the telemetry log handler too.
+func newLogger(logOutput io.Writer, cfg config, telemetry *platform.Telemetry) *slog.Logger {
+	var extra []slog.Handler
+	if telemetry.LogHandler != nil {
+		extra = append(extra, telemetry.LogHandler)
+	}
+	return platform.NewLogger(logOutput, cfg.Service.Name, version(), cfg.Log.Level, extra...)
+}
+
+// flushTelemetry sends the traces and logs still buffered, within
+// telemetryFlushTimeout, even after ctx has ended.
+func flushTelemetry(ctx context.Context, telemetry *platform.Telemetry, logger *slog.Logger) {
+	flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), telemetryFlushTimeout)
+	defer cancel()
+	if err := telemetry.Shutdown(flushCtx); err != nil {
+		logger.Warn("telemetry not all sent before shutdown", slog.Any("error", err))
+	}
+}
+
+// serveDebug serves pprof on cfg.DebugPort until ctx ends; the returned
+// channel closes when it has stopped. With no debug port it is closed at
+// once. Listening happens before it returns, so a port in use fails
+// startup.
+func serveDebug(ctx context.Context, cfg serverConfig) (<-chan struct{}, error) {
+	done := make(chan struct{})
+	if cfg.DebugPort == 0 {
+		close(done)
+		return done, nil
+	}
+	server := &http.Server{
+		Addr: ":" + strconv.Itoa(cfg.DebugPort), Handler: platform.DebugHandler(), ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+	}
+	var listenConfig net.ListenConfig
+	listener, err := listenConfig.Listen(ctx, "tcp", server.Addr)
+	if err != nil {
+		return nil, fmt.Errorf("debug port: %w", err)
+	}
+	go func() {
+		defer close(done)
+		_ = platform.Serve(ctx, server, listener, cfg.DrainTimeout)
+	}()
+	return done, nil
 }
 
 // newServer builds the HTTP server from the server block. It sets no write

@@ -10,6 +10,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/hammadallauddin/switchyard/internal/app/access"
 	"github.com/hammadallauddin/switchyard/internal/domain/tenancy"
@@ -97,4 +100,17 @@ func TestNewHandler_ChatNeedsAKeyWhenKeysAreOn(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", nil))
 	assert.Equal(t, http.StatusUnauthorized, recorder.Code)
+}
+
+func TestKeyAuth_NamesTheTeamOnTheRequestSpan(t *testing.T) {
+	t.Parallel()
+	spans := tracetest.NewSpanRecorder()
+	ctx, span := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("test").Start(t.Context(), "request")
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
+	request.Header.Set("Authorization", "Bearer "+testTeamKey)
+	NewKeyAuth(testKeys(), time.Now).guard(teamEcho)(httptest.NewRecorder(), request)
+	span.End()
+
+	require.Len(t, spans.Ended(), 1)
+	assert.Contains(t, spans.Ended()[0].Attributes(), attribute.String("switchyard.team", "support-assist"))
 }

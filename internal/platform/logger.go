@@ -1,11 +1,15 @@
 package platform
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
 	"strings"
 	"unicode"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 // sensitiveWords are whole words in a key whose values are always redacted.
@@ -14,24 +18,97 @@ func sensitiveWords() []string {
 	return []string{"authorization", "apikey", "passwd", "password", "secret", "token"}
 }
 
-// NewLogger returns a redacting JSON logger writing to w (stdout in
-// production) tagged with service and version; extra handlers (e.g.
-// OpenTelemetry) get every record too.
+// NewLogger returns a JSON logger writing to w (stdout in production),
+// tagged with service and version. Extra handlers (the OpenTelemetry log
+// export) get every record too. Every destination sees the same records:
+// filtered by level, with sensitive values redacted. Lines written inside
+// a span carry its trace_id and span_id.
 func NewLogger(w io.Writer, service, version, level string, extra ...slog.Handler) *slog.Logger {
-	opts := &slog.HandlerOptions{Level: parseLevel(level), ReplaceAttr: redact}
-	var handler slog.Handler = slog.NewJSONHandler(w, opts)
+	var handler slog.Handler = traceHandler{slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelDebug})}
 	if len(extra) > 0 {
 		handler = slog.NewMultiHandler(append([]slog.Handler{handler}, extra...)...)
 	}
-	return slog.New(handler).With("service", service, "version", version)
+	return slog.New(redactHandler{level: parseLevel(level), next: handler}).With("service", service, "version", version)
 }
 
-// redact hides the value of any attribute whose key is sensitive.
-func redact(_ []string, attr slog.Attr) slog.Attr {
+// redactHandler drops records below level and hides the value of every
+// attribute whose key is sensitive, before any destination sees them.
+type redactHandler struct {
+	level slog.Leveler
+	next  slog.Handler
+}
+
+func (h redactHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return level >= h.level.Level() && h.next.Enabled(ctx, level)
+}
+
+func (h redactHandler) Handle(ctx context.Context, record slog.Record) error {
+	clean := slog.NewRecord(record.Time, record.Level, record.Message, record.PC)
+	record.Attrs(func(attr slog.Attr) bool {
+		clean.AddAttrs(redact(attr))
+		return true
+	})
+	if err := h.next.Handle(ctx, clean); err != nil {
+		return fmt.Errorf("log record: %w", err)
+	}
+	return nil
+}
+
+func (h redactHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	clean := make([]slog.Attr, len(attrs))
+	for i, attr := range attrs {
+		clean[i] = redact(attr)
+	}
+	return redactHandler{level: h.level, next: h.next.WithAttrs(clean)}
+}
+
+func (h redactHandler) WithGroup(name string) slog.Handler {
+	return redactHandler{level: h.level, next: h.next.WithGroup(name)}
+}
+
+// redact hides attr's value if its key is sensitive, looking inside groups.
+func redact(attr slog.Attr) slog.Attr {
 	if isSensitiveKey(attr.Key) {
 		return slog.String(attr.Key, redacted)
 	}
-	return attr
+	attr.Value = attr.Value.Resolve()
+	if attr.Value.Kind() != slog.KindGroup {
+		return attr
+	}
+	members := attr.Value.Group()
+	clean := make([]slog.Attr, len(members))
+	for i, member := range members {
+		clean[i] = redact(member)
+	}
+	return slog.Attr{Key: attr.Key, Value: slog.GroupValue(clean...)}
+}
+
+// traceHandler adds the trace_id and span_id of the span in the record's
+// context, so a log line leads to its trace. (The OpenTelemetry export
+// carries them natively.)
+type traceHandler struct{ next slog.Handler }
+
+func (h traceHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.next.Enabled(ctx, level)
+}
+
+func (h traceHandler) Handle(ctx context.Context, record slog.Record) error {
+	if span := trace.SpanContextFromContext(ctx); span.IsValid() {
+		record = record.Clone()
+		record.AddAttrs(slog.String("trace_id", span.TraceID().String()), slog.String("span_id", span.SpanID().String()))
+	}
+	if err := h.next.Handle(ctx, record); err != nil {
+		return fmt.Errorf("log record: %w", err)
+	}
+	return nil
+}
+
+func (h traceHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return traceHandler{h.next.WithAttrs(attrs)}
+}
+
+func (h traceHandler) WithGroup(name string) slog.Handler {
+	return traceHandler{h.next.WithGroup(name)}
 }
 
 // isSensitiveKey reports whether key contains a sensitive word or "api key".

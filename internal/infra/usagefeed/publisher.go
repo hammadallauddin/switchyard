@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/hammadallauddin/switchyard/internal/domain/usage"
 )
@@ -29,15 +30,18 @@ type producer interface {
 
 // Publisher sends usage events to Topic.
 type Publisher struct {
-	client  producer
-	log     *slog.Logger
-	dropped atomic.Int64
+	client     producer
+	propagator propagation.TextMapPropagator
+	log        *slog.Logger
+	dropped    atomic.Int64
 }
 
 // New returns a publisher on client. Give the client a bounded buffer
 // (kgo.MaxBufferedRecords) to bound the memory events may wait in.
-func New(client producer, log *slog.Logger) *Publisher {
-	return &Publisher{client: client, log: log}
+// propagator writes the request's trace context into each record's
+// headers; nil writes none.
+func New(client producer, propagator propagation.TextMapPropagator, log *slog.Logger) *Publisher {
+	return &Publisher{client: client, propagator: orNoPropagator(propagator), log: log}
 }
 
 // Publish queues e and returns at once. An invalid event, or one that
@@ -55,6 +59,7 @@ func (p *Publisher) Publish(ctx context.Context, event usage.Event) {
 		Timestamp: event.OccurredAt,
 		Headers:   []kgo.RecordHeader{{Key: "request_id", Value: []byte(event.RequestID)}},
 	}
+	p.propagator.Inject(ctx, headers{record})
 	// The request's context ends with the request; the event must outlive it.
 	p.client.TryProduce(context.WithoutCancel(ctx), record, func(_ *kgo.Record, err error) {
 		if err != nil {

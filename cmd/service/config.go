@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"net/netip"
+	"net/url"
 	"time"
 
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
@@ -43,21 +44,23 @@ const (
 )
 
 var (
-	errInvalidCIDR     = errors.New("is not a CIDR, like 10.0.0.0/8")
-	errInvalidPort     = errors.New("server.port must be between 1 and 65535")
-	errNegativeDrain   = errors.New("server.drain_timeout must not be negative")
-	errNegativeHeader  = errors.New("server.read_header_timeout must not be negative")
-	errNegativeIdle    = errors.New("server.idle_timeout must not be negative")
-	errNegativeDelay   = errors.New("server.shutdown_delay must not be negative")
-	errMissingName     = errors.New("service.name is required")
-	errInvalidLevel    = errors.New("log.level must be debug, info, warn or error")
-	errUnexpectedArgs  = errors.New("unexpected arguments")
-	errNoProviderName  = errors.New("name is required")
-	errDuplicateName   = errors.New("is defined twice")
-	errUnknownProvider = errors.New("is not in providers")
-	errNegativeSetting = errors.New("must not be negative")
-	errRequired        = errors.New("is required when controlplane.enabled is true")
-	errPoolSize        = errors.New("database.min_conns must not exceed database.max_conns")
+	errInvalidCIDR      = errors.New("is not a CIDR, like 10.0.0.0/8")
+	errInvalidPort      = errors.New("server.port must be between 1 and 65535")
+	errInvalidDebugPort = errors.New("server.debug_port must be 0 (off) or a port other than server.port")
+	errInvalidURL       = errors.New("must be an absolute http or https URL")
+	errNegativeDrain    = errors.New("server.drain_timeout must not be negative")
+	errNegativeHeader   = errors.New("server.read_header_timeout must not be negative")
+	errNegativeIdle     = errors.New("server.idle_timeout must not be negative")
+	errNegativeDelay    = errors.New("server.shutdown_delay must not be negative")
+	errMissingName      = errors.New("service.name is required")
+	errInvalidLevel     = errors.New("log.level must be debug, info, warn or error")
+	errUnexpectedArgs   = errors.New("unexpected arguments")
+	errNoProviderName   = errors.New("name is required")
+	errDuplicateName    = errors.New("is defined twice")
+	errUnknownProvider  = errors.New("is not in providers")
+	errNegativeSetting  = errors.New("must not be negative")
+	errRequired         = errors.New("is required when controlplane.enabled is true")
+	errPoolSize         = errors.New("database.min_conns must not exceed database.max_conns")
 )
 
 // config is configuration-<profile>.yaml: every setting of the service,
@@ -66,6 +69,7 @@ type config struct {
 	source    string           // the file loaded, logged at startup; not read from YAML
 	Service   serviceConfig    `yaml:"service"`
 	Log       logConfig        `yaml:"log"`
+	Telemetry telemetryConfig  `yaml:"telemetry"`
 	Server    serverConfig     `yaml:"server"`
 	Providers []providerConfig `yaml:"providers"`
 	Routing   routingConfig    `yaml:"routing"`
@@ -142,6 +146,35 @@ type serviceConfig struct {
 	Name string `yaml:"name"`
 }
 
+// telemetryConfig is where traces and logs are sent, over OTLP/HTTP. An
+// empty URL turns that signal off; metrics are scraped from /metrics.
+type telemetryConfig struct {
+	TracesURL string `yaml:"traces_url"` // e.g. http://tempo:4318/v1/traces
+	LogsURL   string `yaml:"logs_url"`   // e.g. http://loki:3100/otlp/v1/logs
+}
+
+// endpoints is the telemetry block as the platform takes it.
+func (t telemetryConfig) endpoints() platform.TelemetryEndpoints {
+	return platform.TelemetryEndpoints{Traces: t.TracesURL, Logs: t.LogsURL}
+}
+
+// validate checks each URL set is absolute http(s).
+func (t telemetryConfig) validate() []error {
+	var errs []error
+	for _, setting := range []struct{ key, value string }{
+		{"telemetry.traces_url", t.TracesURL}, {"telemetry.logs_url", t.LogsURL},
+	} {
+		key, value := setting.key, setting.value
+		if value == "" {
+			continue
+		}
+		if u, err := url.Parse(value); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			errs = append(errs, fmt.Errorf("%s %q: %w", key, value, errInvalidURL))
+		}
+	}
+	return errs
+}
+
 // logConfig is the logging block.
 type logConfig struct {
 	Level string `yaml:"level"` // debug, info, warn or error; empty means info
@@ -149,7 +182,10 @@ type logConfig struct {
 
 // serverConfig is the HTTP server block.
 type serverConfig struct {
-	Port              int           `yaml:"port"`                // TCP port, on every interface
+	Port int `yaml:"port"` // TCP port, on every interface
+	// DebugPort serves pprof, reachable only inside the network (never
+	// published); zero turns it off.
+	DebugPort         int           `yaml:"debug_port"`
 	ReadHeaderTimeout time.Duration `yaml:"read_header_timeout"` // zero uses defaultReadHeaderTimeout
 	IdleTimeout       time.Duration `yaml:"idle_timeout"`        // zero uses defaultIdleTimeout
 	ShutdownDelay     time.Duration `yaml:"shutdown_delay"`      // not ready, still serving, before the drain
@@ -272,6 +308,7 @@ func (c config) validate() error {
 		errs = append(errs, errInvalidLevel)
 	}
 	errs = append(errs, c.Server.validate()...)
+	errs = append(errs, c.Telemetry.validate()...)
 	if c.Routing.Retries != nil && *c.Routing.Retries < 0 {
 		errs = append(errs, fmt.Errorf("routing.retries %w", errNegativeSetting))
 	}
@@ -392,6 +429,9 @@ func (s serverConfig) validate() []error {
 	var errs []error
 	if s.Port < 1 || s.Port > maxPort {
 		errs = append(errs, errInvalidPort)
+	}
+	if s.DebugPort < 0 || s.DebugPort > maxPort || s.DebugPort == s.Port {
+		errs = append(errs, errInvalidDebugPort)
 	}
 	negative := []struct {
 		value time.Duration
