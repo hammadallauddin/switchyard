@@ -513,10 +513,12 @@ func TestE2E_ShippedConfigsAreValid(t *testing.T) {
 			content, err := os.ReadFile(shipped(profile))
 			require.NoError(t, err)
 			port := freePort(t)
-			// Only the addresses change: the port, the e2e Kafka broker and
-			// Valkey (the database comes from DATABASE_URL in testEnv).
+			// Only the addresses change: the port (pprof off), the e2e Kafka
+			// broker and Valkey (the database comes from DATABASE_URL in testEnv).
 			portLine := regexp.MustCompile(`(?m)^(\s*port:).*$`)
 			config := portLine.ReplaceAllString(string(content), "${1} "+port)
+			debugLine := regexp.MustCompile(`(?m)^(\s*debug_port:).*$`) // profiles share 6060: off here
+			config = debugLine.ReplaceAllString(config, "${1} 0")
 			brokersLine := regexp.MustCompile(`(?m)^(\s*brokers:).*$`)
 			config = brokersLine.ReplaceAllString(config, "${1} ["+kafkaBroker+"]")
 			addrLine := regexp.MustCompile(`(?m)^(\s*addr:).*$`) // valkey.addr
