@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -150,15 +151,21 @@ func TestConsumer_RedeliveryDoesNotDuplicate(t *testing.T) {
 	assert.Equal(t, 1, store.stored())
 }
 
+// invalidCount counts what the consumer reports as invalid.
+type invalidCount struct{ n atomic.Int32 }
+
+func (i *invalidCount) InvalidEvent(context.Context) { i.n.Add(1) }
+
 func TestConsumer_PoisonMessageSkipped(t *testing.T) {
 	t.Parallel()
 	group, store := newFakeGroup(), newFakeStore()
 	var logs syncBuffer
-	stop := run(t, NewConsumer(group, store, fastRetries(), slog.New(slog.NewJSONHandler(&logs, nil))))
+	invalid := &invalidCount{}
+	opts := fastRetries()
+	opts.Observer = invalid
+	stop := run(t, NewConsumer(group, store, opts, slog.New(slog.NewJSONHandler(&logs, nil))))
 	defer stop()
 
-	invalid := testEvent()
-	invalid.TeamID = ""
 	newer := eventRecord(t, testEvent(), 1)
 	newer.Value = bytes.Replace(newer.Value, []byte(`"schema_version":1`), []byte(`"schema_version":2`), 1)
 	group.batches <- []*kgo.Record{
@@ -172,6 +179,7 @@ func TestConsumer_PoisonMessageSkipped(t *testing.T) {
 	assert.Equal(t, 1, store.stored(), "only the valid event is stored")
 	assert.Equal(t, 3, bytes.Count(logs.Bytes(), []byte("invalid usage event skipped")))
 	assert.Contains(t, logs.String(), "unknown schema_version 2")
+	assert.Equal(t, int32(3), invalid.n.Load(), "the observer counts each one")
 }
 
 func TestConsumer_StoreErrorRetriesTheSameRecord(t *testing.T) {

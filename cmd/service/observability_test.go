@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"sync"
 	"testing"
 
@@ -89,7 +90,13 @@ func TestE2E_ACallShowsUpInTheMetrics(t *testing.T) {
 		`switchyard_policy_snapshot_age_seconds [0-9]`,
 		`switchyard_budget_degraded 0`,
 		`switchyard_usage_events_dropped_total 0`,
+		`switchyard_policy_active_keys [1-9]`,
+		`switchyard_outbox_events_published_total [1-9]`,
 	} {
 		assert.Regexp(t, series, metrics)
 	}
+	ledgered := regexp.MustCompile(`switchyard_ledger_events_total\{result="inserted"\} [1-9]`)
+	require.Eventually(t, func() bool {
+		return ledgered.MatchString(do(t, http.MethodGet, serviceURL+"/metrics", "").body)
+	}, ledgerWait, tick, "the call reaches the ledger, and is counted there")
 }

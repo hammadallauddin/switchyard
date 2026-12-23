@@ -142,16 +142,21 @@ func TestMetrics_BudgetDegradedGauge(t *testing.T) {
 		BudgetDegraded:   degraded.Load,
 		SnapshotLoadedAt: func() (time.Time, bool) { return loadedAt, loaded.Load() },
 		UsageDropped:     func() int64 { return 3 },
+		ActiveKeys:       func() int { return 2 },
 		Now:              func() time.Time { return loadedAt.Add(90 * time.Second) },
 	})
 	names := []string{
 		"switchyard_budget_degraded", "switchyard_policy_snapshot_age_seconds", "switchyard_usage_events_dropped_total",
+		"switchyard_policy_active_keys",
 	}
 	exposition := func(degraded, age string) string {
 		return `
 # HELP switchyard_budget_degraded 1 while the budget store is down and this replica spends from its local share.
 # TYPE switchyard_budget_degraded gauge
 switchyard_budget_degraded ` + degraded + `
+# HELP switchyard_policy_active_keys Active team API keys in the gateway's snapshot.
+# TYPE switchyard_policy_active_keys gauge
+switchyard_policy_active_keys 2
 # HELP switchyard_policy_snapshot_age_seconds Age of the gateway's key snapshot; 0 before the first load.
 # TYPE switchyard_policy_snapshot_age_seconds gauge
 switchyard_policy_snapshot_age_seconds ` + age + `

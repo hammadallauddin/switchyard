@@ -50,6 +50,13 @@ type recorder interface {
 type ConsumerOptions struct {
 	BackoffBase time.Duration // the first pause between attempts to store an event
 	BackoffMax  time.Duration // the longest pause
+	Observer    Observer      // told of invalid events (metrics); nil tells no one
+}
+
+// Observer is told of the events the consumer skips as invalid; stored
+// events are measured at the store.
+type Observer interface {
+	InvalidEvent(ctx context.Context)
 }
 
 // Consumer reads usage events from Topic into the ledger. Delivery is at
@@ -105,6 +112,9 @@ func (c *Consumer) handle(ctx context.Context, record *kgo.Record) bool {
 	if err != nil {
 		c.log.ErrorContext(ctx, "invalid usage event skipped", slog.Int("partition", int(record.Partition)),
 			slog.Int64("offset", record.Offset), slog.Any("error", err))
+		if c.opts.Observer != nil {
+			c.opts.Observer.InvalidEvent(ctx)
+		}
 		return true
 	}
 	pause := c.opts.BackoffBase

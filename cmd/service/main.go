@@ -119,7 +119,9 @@ func Run(ctx context.Context, logOutput io.Writer, args []string, getenv func(st
 	}
 	defer res.close()
 
-	svc, err := newServices(cfg, res, logger, getenv, metrics.NewGateway(registry))
+	svc, err := newServices(cfg, res, logger, getenv, observers{
+		gateway: metrics.NewGateway(registry), controlPlane: metrics.NewControlPlane(registry),
+	})
 	if err != nil {
 		return err
 	}
@@ -348,13 +350,19 @@ type services struct {
 }
 
 // newServices builds the services, injecting the resources each one needs.
+// observers are the metrics the services report to.
+type observers struct {
+	gateway      *metrics.Gateway
+	controlPlane *metrics.ControlPlane
+}
+
 func newServices(
-	cfg config, res *resources, logger *slog.Logger, getenv func(string) string, gatewayMetrics *metrics.Gateway,
+	cfg config, res *resources, logger *slog.Logger, getenv func(string) string, observed observers,
 ) (services, error) {
 	svc := services{
 		router:         routing.New(res.providers, cfg.routerOptions()),
 		route:          cfg.route(),
-		gatewayMetrics: gatewayMetrics,
+		gatewayMetrics: observed.gateway,
 		logger:         logger,
 	}
 	if !cfg.ControlPlane.Enabled {
@@ -367,12 +375,13 @@ func newServices(
 	}
 	repository := postgres.NewRepository(res.pool)
 	if svc.adminAuth, err = rest.NewAdminAuth(
-		token, cfg.ControlPlane.AdminMaxFailures, repository, time.Now, logger,
+		token, cfg.ControlPlane.AdminMaxFailures, observed.controlPlane.Auditor(repository), time.Now, logger,
 	); err != nil {
 		return services{}, fmt.Errorf("controlplane: %w", err)
 	}
 	svc.admin = admin.NewService(repository, repository, time.Now, newID, rand.Reader)
-	svc.relay = outboxrelay.New(postgres.NewOutbox(res.pool, time.Now), res.kafka, outboxrelay.Options{
+	outbox := postgres.NewOutbox(res.pool, time.Now)
+	svc.relay = outboxrelay.New(outbox, observed.controlPlane.Producer(res.kafka), outboxrelay.Options{
 		Interval: cfg.ControlPlane.OutboxInterval, BatchSize: cfg.ControlPlane.OutboxBatchSize,
 	}, logger)
 	svc.keys = &access.Store{}
@@ -388,12 +397,13 @@ func newServices(
 		Replicas: cfg.ControlPlane.GatewayReplicas, Now: time.Now,
 	}, logger)
 	svc.usage = usagefeed.New(res.kafka, logger)
-	svc.usageConsumer = usagefeed.NewConsumer(res.ledgerFeed, svc.ledger, usagefeed.ConsumerOptions{}, logger)
-	svc.retention = retention.New(svc.ledger, retention.Options{
+	svc.usageConsumer = usagefeed.NewConsumer(res.ledgerFeed, observed.controlPlane.LedgerStore(svc.ledger),
+		usagefeed.ConsumerOptions{Observer: observed.controlPlane}, logger)
+	svc.retention = retention.New(observed.controlPlane.Pruner(svc.ledger), retention.Options{
 		Keep: cfg.Ledger.Retention.Keep, Every: cfg.Ledger.Retention.Every, BatchSize: cfg.Ledger.Retention.BatchSize,
 	}, logger)
 	svc.completions = completion.New(svc.router, svc.route, completion.Deps{
-		Budget: svc.budget, Usage: svc.usage, Observer: gatewayMetrics, Now: time.Now, NewID: newID,
+		Budget: svc.budget, Usage: svc.usage, Observer: observed.gateway, Now: time.Now, NewID: newID,
 	})
 	return svc, nil
 }
@@ -405,6 +415,12 @@ func (s services) gatewayState() metrics.GatewayState {
 	if s.budget != nil {
 		state.BudgetDegraded = s.budget.Degraded
 		state.SnapshotLoadedAt = s.keys.LoadedAt
+		state.ActiveKeys = func() int {
+			if snapshot := s.keys.Current(); snapshot != nil {
+				return snapshot.Len()
+			}
+			return 0
+		}
 		state.UsageDropped = s.usage.Dropped
 	}
 	return state

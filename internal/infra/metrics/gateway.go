@@ -166,6 +166,7 @@ type GatewayState struct {
 	Breakers         func() map[string]routing.State
 	BudgetDegraded   func() bool
 	SnapshotLoadedAt func() (time.Time, bool)
+	ActiveKeys       func() int
 	UsageDropped     func() int64
 	Now              func() time.Time
 }
@@ -198,6 +199,11 @@ func RegisterGatewayState(registry prometheus.Registerer, state GatewayState) {
 			}
 			return state.Now().Sub(loadedAt).Seconds()
 		}))
+	}
+	if state.ActiveKeys != nil {
+		registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Namespace: namespace, Name: "policy_active_keys", Help: "Active team API keys in the gateway's snapshot.",
+		}, func() float64 { return float64(state.ActiveKeys()) }))
 	}
 	if state.UsageDropped != nil {
 		registry.MustRegister(prometheus.NewCounterFunc(prometheus.CounterOpts{
