@@ -18,3 +18,10 @@
 
 # Database backups (scripts/ops/backup.sh)
 /backups/
+
+# Admin console (web/console): dependencies, builds and test output
+/web/console/node_modules/
+/web/console/dist/
+/web/console/coverage/
+/web/console/test-results/
+/web/console/playwright-report/

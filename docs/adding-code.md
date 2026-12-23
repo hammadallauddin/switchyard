@@ -219,6 +219,27 @@ error text. Work that crosses Kafka carries the trace context in the
 record's headers (`usagefeed.headers`). Test spans with
 `sdk/trace/tracetest.NewSpanRecorder`.
 
+## A console page
+
+The console is `web/console` (React, TypeScript). For a new admin endpoint:
+
+1. `make docs`, then `npm run gen:api` in `web/console`: `src/api/schema.d.ts`
+   gets the new types (CI fails if it is stale).
+2. Add the call to `createClient` in `src/api/client.ts` (and to
+   `fakeClient` in `src/test/render.tsx`), with a test in `client.test.ts`.
+3. A page is a folder under `src/` (`teams/`, `reports/`) reading through
+   `useClient()` with TanStack Query; query keys start with the resource
+   (`['teams', id, 'keys']`) so a change can refresh what it touched.
+   Add it to `src/routes.tsx` and the navigation in `layout/AppShell.tsx`.
+4. Test it the way a person uses it (`renderAt('/path', client)`, then
+   Testing Library roles and labels). A flow worth seeing in a browser gets
+   a Playwright test in `e2e/`, with the endpoint added to `e2e/fake-api.ts`.
+
+Amounts are micro-dollars in the API and dollars on screen
+(`format/money.ts`); dates are UTC (`format/date.ts`). Secrets the API
+returns once (a new key) live in component state only, never in the query
+cache.
+
 ## Naming
 
 - **Files** are named after what they hold: `chat_controller.go`, `router.go`.

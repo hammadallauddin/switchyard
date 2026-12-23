@@ -113,6 +113,25 @@ services:
     # The image is distroless (no shell for a healthcheck); readiness is
     # GET /ready, which also checks the database.
 
+  # The admin console (web/console), served under /console/ through the edge.
+  console:
+    build:
+      context: ..
+      dockerfile: deploy/docker/console.Dockerfile
+    image: switchyard-console:local
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8081/health]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 32m
+    cpus: 0.25
+
   edge:
     image: nginx:1.30-alpine-slim
     restart: unless-stopped
@@ -122,7 +141,7 @@ services:
       - ./nginx/edge.conf:/etc/nginx/edge.conf:ro
     ports:
       - "8080:8080"
-    depends_on: [switchyard]
+    depends_on: [switchyard, console]
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8080/health]
       interval: 5s

@@ -16,16 +16,17 @@
 
 | Built | Not built yet |
 |---|---|
-| `internal/platform`: config loading, secrets that never print, structured logging with redaction, health checks, graceful HTTP shutdown | Console |
+| `internal/platform`: config loading, secrets that never print, structured logging with redaction, health checks, graceful HTTP shutdown | Load and chaos tests |
 | Provider layer: a provider-neutral chat model, a provider factory, and Gemini, OpenAI-compatible and Anthropic adapters, each answering whole or streamed | |
-| The gateway: OpenAI-compatible `/v1/chat/completions` (whole or streamed) over one model chain, with retries, backoff, fallback and circuit breakers; Swagger docs generated from code | Load and chaos tests |
+| The gateway: OpenAI-compatible `/v1/chat/completions` (whole or streamed) over one model chain, with retries, backoff, fallback and circuit breakers; Swagger docs generated from code | |
 | The control plane: an admin API (`/admin/v1`, bearer token, lockout and audit) for teams, their limits and budgets, and API keys (stored as hashes), in PostgreSQL; domain events relayed to Kafka through an outbox | |
 | Gateway policy: team API keys (an in-memory snapshot reloaded on change events), per-team rate limits and monthly budgets shared through Valkey, with a degraded mode when Valkey is down, and a usage event per call on Kafka | |
 | The ledger: every usage event read from Kafka into PostgreSQL (once each, by event ID), daily spend totals per team and model, spend reports on the admin API, budgets reseeded from it, raw events kept 90 days | |
+| The admin console (`/console/`): teams, their limits and budgets, API keys (shown once, revoked after a confirmation), this month's spend against each budget, and spend reports | |
 | Observability: Prometheus metrics, OpenTelemetry traces (across Kafka) and logs over OTLP; Grafana dashboards, two SLOs with burn-rate alerts, a runbook per alert; pprof on a debug port | |
-| A local Docker Compose stack: two service replicas behind an nginx edge, PostgreSQL, Kafka, Valkey, and Prometheus, Loki, Tempo and Grafana with exporters; backup and restore scripts | |
+| A local Docker Compose stack: two service replicas and the console behind an nginx edge, PostgreSQL, Kafka, Valkey, and Prometheus, Loki, Tempo and Grafana with exporters; backup and restore scripts | |
 | The service binary (`cmd/service`): one config file per profile, a mock LLM provider with fault injection, e2e and YAML acceptance tests, a 17 MB image | |
-| CI: lint, unit and e2e tests, SonarQube quality gate (≥ 80% coverage), image, secret, dependency and code security scans | |
+| CI: lint, unit and e2e tests (Go and console, Playwright in a browser), SonarQube quality gate (≥ 80% coverage), image, secret, dependency and code security scans | |
 
 ## Why Switchyard
 
@@ -67,6 +68,7 @@ Planned; each feature will be proven by an automated scenario test:
 | Logging | `log/slog`, JSON, with secret redaction |
 | Config | YAML (`go.yaml.in/yaml/v3`), unknown keys rejected |
 | Data | PostgreSQL (pgx, sqlc, goose), Kafka (franz-go; `apache/kafka-native` locally), Valkey (go-redis) |
+| Console | React 19, TypeScript (strict), Vite, TanStack Query, React Router, Tailwind; Vitest, Testing Library, Playwright |
 | Edge | nginx |
 | Observability | Prometheus (`client_golang`), OpenTelemetry (traces and logs over OTLP/HTTP), Loki, Tempo, Grafana |
 | Tests | `testing` + testify; `httptest` fakes for providers; Testcontainers for PostgreSQL, Kafka and Valkey |
@@ -113,7 +115,7 @@ GET  /_mock/requests
 
 ## Getting started
 
-You need Go 1.27, `make` (Windows: `winget install ezwinports.make`, or WSL) and [golangci-lint](https://golangci-lint.run/welcome/install/) v2.
+You need Go 1.27, `make` (Windows: `winget install ezwinports.make`, or WSL) and [golangci-lint](https://golangci-lint.run/welcome/install/) v2. Working on the console also needs Node 24.
 
 ```sh
 git clone git@github.com:hammadallauddin/switchyard.git
@@ -121,7 +123,8 @@ cd switchyard
 make all
 
 # Run the local stack in Docker Compose: two service replicas behind an
-# nginx edge on :8080, PostgreSQL, Kafka, Valkey, and Grafana on :3000.
+# nginx edge on :8080 (the console at /console/), PostgreSQL, Kafka, Valkey,
+# and Grafana on :3000.
 # .env (git-ignored) holds GEMINI_API_KEY=<your key>; Gemini's free tier is enough.
 # Passwords and the admin token are generated into deploy/secrets/.
 make up        # make down stops it
@@ -163,6 +166,24 @@ curl localhost:8080/admin/v1/keys/last-used -H "$ADMIN"
 ```
 
 Raw usage events are kept for `ledger.retention.keep` (90 days) and deleted daily, one replica at a time; the daily totals are kept for good.
+
+### The admin console
+
+<http://localhost:8080/console/> after `make up`. Sign in with the admin token (`deploy/secrets/admin_token`); the console keeps it in this browser tab only (`sessionStorage`) until you sign out or close the tab.
+
+- **Overview**: this month's spend, requests and tokens, and each team's spend against its budget, flagged over 80% and over budget.
+- **Teams**: create a team; open one to change its rate limit and budget, archive it, and issue and revoke its keys. A new key is shown once, with a copy button; the console never stores it.
+- **Reports**: spend and tokens per team, model or day over any period, with a total row.
+
+The console is static files served by its own nginx container; the edge sends `/console/` to it and `/admin/` to the service, so the console calls the API on its own origin and its Content Security Policy allows nothing else. To work on it with live reload against the local stack:
+
+```sh
+cd web/console
+npm ci
+npm run dev        # http://localhost:5173/console/, /admin proxied to :8080
+```
+
+`npm run gen:api` regenerates `src/api/schema.d.ts` from `api/openapi/switchyard.json` after `make docs`; CI fails if it is out of date.
 
 ### Backup and restore
 
@@ -383,7 +404,11 @@ PostgreSQL, Valkey or Kafka, or its exporter, is not answering.
 | Acceptance coverage: every documented response code has an acceptance test (nothing runs) | `make acceptance-coverage` | no |
 | Coverage (fails under 80%) | `make cover` | no |
 | Prometheus config and SLO rule tests (promtool) | `make check-observability` | yes |
-| Everything a PR needs (all of the above that don't need Docker) | `make all` | no |
+| Console: install, lint, Prettier, typecheck, generated API types up to date | `make console-check` | no |
+| Console unit tests (Vitest, Testing Library; fails under 80%) | `make console-test` | no |
+| Console in a browser (Playwright) on the production build, admin API faked | `make console-e2e` | no |
+| The same against a running stack, Swagger UI included | `make console-e2e CONSOLE_URL=http://localhost:8080/console/ ADMIN_TOKEN=$(cat deploy/secrets/admin_token)` | yes |
+| Everything a Go PR needs (the Go checks above that don't need Docker) | `make all` | no |
 | Unit tests with the race detector, in a container | `docker build --target tests .` | yes |
 
 `make test RACE=-race` turns on the race detector, which needs a C compiler; CI always uses it, and the Docker `tests` stage runs it on any machine.
@@ -421,7 +446,8 @@ internal/platform/               shared plumbing: config, secrets, logging, tele
 resources/config/                one config file per profile: configuration-<profile>.yaml
 resources/database/              migrations and sqlc queries
 resources/schemas/               JSON Schemas of the Kafka events
-deploy/                          Docker Compose, the nginx edge; Prometheus, Loki, Tempo and Grafana config
+web/console/                     the admin console (React, TypeScript); src/api/ holds the API client and generated types
+deploy/                          Docker Compose, nginx (edge and console), the console's Dockerfile; Prometheus, Loki, Tempo and Grafana config
 scripts/ops/                     database backup and restore
 tests/acceptance/                YAML acceptance tests and their per-environment configs
 docs/adding-code.md              recipes: adding an endpoint, a domain concept, a provider, a table
