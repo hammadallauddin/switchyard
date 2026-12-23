@@ -1,0 +1,10 @@
+# TLS at the edge: https://localhost:8443 beside http://localhost:8080, with
+# a local certificate in deploy/certs/ (git-ignored).
+#   make up-tls  (make certs writes the certificate; make down stops it)
+services:
+  edge:
+    ports:
+      - "8443:8443"
+    volumes:
+      - ./nginx/edge-tls.conf:/etc/nginx/tls/edge-tls.conf:ro
+      - ./certs:/etc/nginx/certs:ro

@@ -1,0 +1,28 @@
+# A local model: Ollama first in the chain, Gemini behind it
+# (resources/config/configuration-local-llm.yaml).
+#   make up-local-llm  (pulls the model on first use; make down stops it)
+# Stop Ollama to watch the gateway fail over: scripts/demo/failover.sh.
+services:
+  ollama:
+    image: ollama/ollama:0.40.25
+    restart: unless-stopped
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: [CMD, ollama, list]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 2g
+    cpus: 2
+
+  switchyard:
+    environment:
+      PROFILE: local-llm
+    # Not depends_on: the gateway starts without Ollama and fails over to
+    # Gemini while it is down.
+
+volumes:
+  ollama-models:
