@@ -72,8 +72,10 @@ type ledger struct {
 	committed []budget.Micros // actual costs
 	events    []usage.Event
 	deny      error
-	finished  []Finished // what the observer was told
-	refused   []string   // teams whose budget refused a call
+	finished  []Finished      // what the observer was told
+	refused   []string        // teams whose budget refused a call
+	used      []budget.Micros // month totals reported, against usedOf
+	usedOf    budget.Micros   // the limit they were reported against
 }
 
 func (l *ledger) CallFinished(_ context.Context, call Finished) {
@@ -86,6 +88,12 @@ func (l *ledger) BudgetRefused(_ context.Context, team string, _ error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.refused = append(l.refused, team)
+}
+
+func (l *ledger) BudgetUsed(_ context.Context, _ string, spent, limit budget.Micros) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.used, l.usedOf = append(l.used, spent), limit
 }
 
 func (l *ledger) Reserve(
@@ -198,6 +206,10 @@ func TestChat_TellsTheObserverHowTheCallEnded(t *testing.T) {
 	assert.Equal(t, attempts, finished[0].Attempts)
 	assert.Equal(t, 200, finished[0].Event.Status)
 	assert.Equal(t, 1, finished[0].Event.FallbackCount)
+	books.mu.Lock()
+	defer books.mu.Unlock()
+	assert.Equal(t, books.reserved, books.used, "the month total the store reported at the reservation")
+	assert.Equal(t, budget.Micros(testCall().Caller.Team.BudgetMicros), books.usedOf)
 }
 
 func TestChat_ReleasesOnUpstreamFailure(t *testing.T) {

@@ -1,7 +1,8 @@
 # Recording rules: the series dashboards and alerts read, computed once.
 #
 # Two SLOs, over 30 days, on POST /v1/chat/completions:
-#   availability  99.5% of requests answered without a 5xx
+#   availability  99.9% of requests answered without a 5xx (429s from
+#                 limits and budgets count as good)
 #   overhead      99% of served requests spend under 10ms in the gateway
 #                 itself (switchyard_gateway_overhead_seconds)
 # Burn rate is the error ratio over a window divided by the error budget
@@ -31,13 +32,13 @@ groups:
           (sum(rate(switchyard_http_requests_total{route="/v1/chat/completions",status=~"5.."}[6h])) or vector(0))
           / sum(rate(switchyard_http_requests_total{route="/v1/chat/completions"}[6h]))
       - record: slo:switchyard_availability:burn_rate5m
-        expr: slo:switchyard_chat_errors:ratio_rate5m / 0.005
+        expr: slo:switchyard_chat_errors:ratio_rate5m / 0.001
       - record: slo:switchyard_availability:burn_rate30m
-        expr: slo:switchyard_chat_errors:ratio_rate30m / 0.005
+        expr: slo:switchyard_chat_errors:ratio_rate30m / 0.001
       - record: slo:switchyard_availability:burn_rate1h
-        expr: slo:switchyard_chat_errors:ratio_rate1h / 0.005
+        expr: slo:switchyard_chat_errors:ratio_rate1h / 0.001
       - record: slo:switchyard_availability:burn_rate6h
-        expr: slo:switchyard_chat_errors:ratio_rate6h / 0.005
+        expr: slo:switchyard_chat_errors:ratio_rate6h / 0.001
 
       # Overhead: the ratio of served requests over 10ms in the gateway.
       - record: slo:switchyard_overhead_slow:ratio_rate5m

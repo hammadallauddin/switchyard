@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -16,6 +17,7 @@ import (
 	"github.com/hammadallauddin/switchyard/internal/app/completion"
 	"github.com/hammadallauddin/switchyard/internal/app/routing"
 	"github.com/hammadallauddin/switchyard/internal/app/spending"
+	"github.com/hammadallauddin/switchyard/internal/domain/budget"
 )
 
 // namespace prefixes every metric name.
@@ -55,12 +57,19 @@ type Gateway struct {
 	rateLimited   *prometheus.CounterVec   // team
 	limiterErrors prometheus.Counter
 	budgetRefused *prometheus.CounterVec // team, reason
+	budgetUse     *budgetUse
 }
 
 // NewGateway registers the gateway's metrics with registry.
 func NewGateway(registry prometheus.Registerer) *Gateway {
 	factory := factory{registry}
+	use := &budgetUse{
+		desc: prometheus.NewDesc(namespace+"_budget_used_ratio", budgetUseHelp, []string{"team"}, nil),
+		now:  time.Now, teams: map[string]monthShare{},
+	}
+	registry.MustRegister(use)
 	return &Gateway{
+		budgetUse: use,
 		httpRequests: factory.counter("http_requests_total", "HTTP requests, by route pattern, method and status.",
 			"route", "method", "status"),
 		httpDuration: factory.histogram("http_request_duration_seconds",
@@ -129,6 +138,11 @@ func (g *Gateway) CallFinished(ctx context.Context, call completion.Finished) {
 		g.cost.WithLabelValues(call.Team, event.Provider).Add(float64(event.Cost))
 	}
 	g.countAttempts(call.Attempts)
+}
+
+// BudgetUsed records the share of team's monthly budget spent or reserved.
+func (g *Gateway) BudgetUsed(_ context.Context, team string, spent, limit budget.Micros) {
+	g.budgetUse.set(team, spent, limit)
 }
 
 // BudgetRefused counts a call the team's budget refused.
@@ -226,6 +240,53 @@ func (b *breakerCollector) Collect(metrics chan<- prometheus.Metric) {
 		metrics <- prometheus.MustNewConstMetric(b.desc, prometheus.GaugeValue, float64(state), provider)
 	}
 }
+
+// budgetUseHelp describes switchyard_budget_used_ratio.
+const budgetUseHelp = "Share of each team's monthly budget spent or reserved this month, " +
+	"as this replica last saw it at a reservation."
+
+// budgetUse reports each team's budget share for the current month only:
+// a share seen last month is dropped at the first scrape of the new one,
+// so it cannot hold an alert open after the budget resets.
+type budgetUse struct {
+	desc  *prometheus.Desc
+	now   func() time.Time
+	mu    sync.Mutex
+	teams map[string]monthShare
+}
+
+// monthShare is a team's budget share and the month (UTC, like the spend
+// counters) it was seen in.
+type monthShare struct {
+	month string
+	share float64
+}
+
+func (b *budgetUse) Describe(descs chan<- *prometheus.Desc) { descs <- b.desc }
+
+func (b *budgetUse) Collect(metrics chan<- prometheus.Metric) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	month := b.month()
+	for team, seen := range b.teams {
+		if seen.month != month {
+			delete(b.teams, team)
+			continue
+		}
+		metrics <- prometheus.MustNewConstMetric(b.desc, prometheus.GaugeValue, seen.share, team)
+	}
+}
+
+func (b *budgetUse) set(team string, spent, limit budget.Micros) {
+	if limit <= 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.teams[team] = monthShare{month: b.month(), share: float64(spent) / float64(limit)}
+}
+
+func (b *budgetUse) month() string { return b.now().UTC().Format("2006-01") }
 
 // observe records d in seconds, with the trace ID of ctx's span as the
 // exemplar when there is one.

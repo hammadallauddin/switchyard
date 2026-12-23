@@ -50,6 +50,9 @@ type Observer interface {
 	// BudgetRefused reports a call the team's budget refused (err is
 	// spending.ErrBudgetExceeded or ErrBudgetUnavailable).
 	BudgetRefused(ctx context.Context, team string, err error)
+	// BudgetUsed reports the team's month total, in-flight reservations
+	// included, against its monthly limit, at each reservation.
+	BudgetUsed(ctx context.Context, team string, spent, limit budget.Micros)
 }
 
 // Finished is a routed call: its usage event and the attempts it took.
@@ -190,9 +193,14 @@ func (s *Service) relay(
 // reserve holds the most the call can cost against the team's budget.
 func (s *Service) reserve(ctx context.Context, call Call) (*spending.Reservation, error) {
 	team := call.Caller.Team
-	reservation, err := s.budget.Reserve(ctx, team.ID, budget.Micros(team.BudgetMicros), s.route.Estimate(call.Request))
-	if err != nil && s.observer != nil {
+	limit := budget.Micros(team.BudgetMicros)
+	reservation, err := s.budget.Reserve(ctx, team.ID, limit, s.route.Estimate(call.Request))
+	switch {
+	case s.observer == nil:
+	case err != nil:
 		s.observer.BudgetRefused(ctx, team.Slug, err)
+	case limit > 0:
+		s.observer.BudgetUsed(ctx, team.Slug, reservation.MonthTotal(), limit)
 	}
 	return reservation, err
 }

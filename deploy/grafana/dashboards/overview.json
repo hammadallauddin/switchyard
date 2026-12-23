@@ -33,7 +33,7 @@
   "panels": [
     {
       "type": "row",
-      "title": "SLOs (30 days: 99.5% of chat requests without a 5xx; 99% under 10ms of gateway overhead)",
+      "title": "SLOs (30 days: 99.9% of chat requests without a 5xx; 99% under 10ms of gateway overhead)",
       "collapsed": false,
       "panels": [],
       "gridPos": {

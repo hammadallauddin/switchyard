@@ -179,3 +179,24 @@ func TestRegisterGatewayState_LeavesOutWhatIsOff(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, families)
 }
+
+func TestMetrics_BudgetUseForTheCurrentMonthOnly(t *testing.T) {
+	t.Parallel()
+	gateway, registry := newGateway(t)
+	var now atomic.Pointer[time.Time]
+	december := time.Date(2026, 12, 31, 23, 0, 0, 0, time.UTC)
+	now.Store(&december)
+	gateway.budgetUse.now = func() time.Time { return *now.Load() }
+
+	gateway.BudgetUsed(t.Context(), "support", 850_000, 1_000_000)
+	gateway.BudgetUsed(t.Context(), "insights", 5, 0) // no budget: no share
+	want := "# HELP switchyard_budget_used_ratio " + budgetUseHelp + `
+# TYPE switchyard_budget_used_ratio gauge
+switchyard_budget_used_ratio{team="support"} 0.85
+`
+	require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(want), "switchyard_budget_used_ratio"))
+
+	january := december.Add(2 * time.Hour)
+	now.Store(&january)
+	assert.Zero(t, testutil.CollectAndCount(gateway.budgetUse), "the budget reset with the month")
+}

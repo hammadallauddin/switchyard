@@ -7,8 +7,8 @@ evaluation_interval: 1m
 fuzzy_compare: true # ratios are floats
 
 tests:
-  # 1,000 requests a minute, 10 of them 5xx: a 1% error ratio, twice the
-  # 0.5% budget, so a burn rate of 2.
+  # 1,000 requests a minute, 10 of them 5xx: a 1% error ratio, ten times
+  # the 0.1% budget, so a burn rate of 10.
   - interval: 1m
     input_series:
       - series: 'switchyard_http_requests_total{route="/v1/chat/completions",status="200",instance="a"}'
@@ -27,7 +27,7 @@ tests:
         eval_time: 1h
         exp_samples:
           - labels: 'slo:switchyard_availability:burn_rate1h'
-            value: 2
+            value: 10
 
   # No 5xx at all: the ratio is 0, not missing.
   - interval: 1m

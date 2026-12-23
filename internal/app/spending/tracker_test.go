@@ -255,3 +255,21 @@ func TestCommit_KeepsTheSettlementWhenTheStoreFails(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, budget.Micros(10+1), counter.total(decemberKey))
 }
+
+func TestReservation_KnowsTheMonthTotal(t *testing.T) {
+	t.Parallel()
+	counter := newCounter()
+	tracker := newTracker(counter, spentSoFar(50), 2, december)
+	fromStore, err := tracker.Reserve(t.Context(), team, 100, 10)
+	require.NoError(t, err)
+	assert.Equal(t, budget.Micros(60), fromStore.MonthTotal(), "50 spent, 10 reserved")
+
+	counter.setDown(true)
+	local, err := tracker.Reserve(t.Context(), team, 100, 15)
+	require.NoError(t, err)
+	assert.Equal(t, budget.Micros(75), local.MonthTotal(), "the last known total and this replica's reservations")
+
+	unlimited, err := tracker.Reserve(t.Context(), team, 0, 15)
+	require.NoError(t, err)
+	assert.Zero(t, unlimited.MonthTotal(), "no budget, nothing counted")
+}

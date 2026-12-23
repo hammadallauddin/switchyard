@@ -498,6 +498,58 @@
     },
     {
       "type": "timeseries",
+      "title": "Budget used by team (this month)",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (team) (switchyard_budget_used_ratio)",
+          "legendFormat": "{{team}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "exemplar": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "fillOpacity": 5,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 27,
+        "w": 12,
+        "h": 8
+      },
+      "id": 12
+    },
+    {
+      "type": "timeseries",
       "title": "Spend per hour by team",
       "description": "",
       "datasource": {
@@ -541,12 +593,12 @@
         }
       },
       "gridPos": {
-        "x": 12,
-        "y": 27,
+        "x": 0,
+        "y": 35,
         "w": 12,
         "h": 8
       },
-      "id": 12
+      "id": 13
     },
     {
       "type": "row",
@@ -555,11 +607,11 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 35,
+        "y": 43,
         "w": 24,
         "h": 1
       },
-      "id": 13
+      "id": 14
     },
     {
       "type": "timeseries",
@@ -617,11 +669,11 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 36,
+        "y": 44,
         "w": 8,
         "h": 8
       },
-      "id": 14
+      "id": 15
     },
     {
       "type": "timeseries",
@@ -669,11 +721,11 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 36,
+        "y": 44,
         "w": 8,
         "h": 8
       },
-      "id": 15
+      "id": 16
     },
     {
       "type": "timeseries",
@@ -721,11 +773,11 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 36,
+        "y": 44,
         "w": 8,
         "h": 8
       },
-      "id": 16
+      "id": 17
     }
   ]
 }

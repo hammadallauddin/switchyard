@@ -143,11 +143,11 @@ groups:
               expression: '$query >= 0'
         noDataState: OK
         execErrState: Error
-        for: 5m
+        for: 1m
         labels:
           severity: warning
         annotations:
-          summary: "The breaker of {{ $labels.provider }} has been open for 5 minutes; its traffic goes to fallbacks."
+          summary: "The breaker of {{ $labels.provider }} has been open for over a minute; its traffic goes to fallbacks."
           runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#provider-breaker-open
       - uid: budget-degraded
         title: Budget store degraded
@@ -172,6 +172,75 @@ groups:
         annotations:
           summary: "Valkey is unreachable; replicas spend from their local share of each budget."
           runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#budget-store-degraded
+      - uid: team-budget-nearly-spent
+        title: Team budget 80% used
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "max by (team) (switchyard_budget_used_ratio) >= 0.8"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Team {{ $labels.team }} has spent or reserved over 80% of its monthly budget."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#team-budget-nearly-spent
+      - uid: team-budget-spent
+        title: Team budget spent
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "max by (team) (switchyard_budget_used_ratio) >= 1 or sum by (team) (increase(switchyard_budget_rejections_total{reason=\"exceeded\"}[10m])) > 0"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Team {{ $labels.team }} has spent its monthly budget; its calls are refused until next month."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#team-budget-spent
+      - uid: container-restarting
+        title: Container restarting
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "changes(container_start_time_seconds{container_label_com_docker_compose_service!=\"\"}[15m]) >= 2"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: "A {{ $labels.container_label_com_docker_compose_service }} container restarted twice in 15 minutes."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#container-restarting
       - uid: usage-events-dropped
         title: Usage events dropped
         condition: firing
@@ -212,11 +281,11 @@ groups:
               expression: '$query >= 0'
         noDataState: OK
         execErrState: Error
-        for: 10m
+        for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "The ledger is over 1,000 usage events behind for 10 minutes."
+          summary: "The ledger has been over 1,000 usage events behind for 5 minutes."
           runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#ledger-lag
       - uid: ledger-store-errors
         title: Ledger cannot store events
@@ -272,7 +341,7 @@ groups:
             relativeTimeRange: {from: 600, to: 0}
             datasourceUid: prometheus
             model:
-              expr: "max by (instance) (switchyard_policy_snapshot_age_seconds) > 300"
+              expr: "max by (instance) (switchyard_policy_snapshot_age_seconds) > 120"
               instant: true
           - refId: firing
             datasourceUid: __expr__
@@ -281,11 +350,11 @@ groups:
               expression: '$query >= 0'
         noDataState: OK
         execErrState: Error
-        for: 5m
+        for: 0s
         labels:
           severity: warning
         annotations:
-          summary: "Replica {{ $labels.instance }} has not reloaded its team keys for over 5 minutes."
+          summary: "Replica {{ $labels.instance }} has not reloaded its team keys for over 2 minutes."
           runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#key-snapshot-stale
       - uid: admin-auth-failures
         title: Admin login failures
