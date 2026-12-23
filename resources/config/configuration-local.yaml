@@ -22,8 +22,9 @@ log:
 telemetry:
   # OTLP/HTTP URLs, path included, for traces and logs; empty turns that
   # signal off. Metrics are scraped from GET /metrics on server.port.
-  traces_url: ""
-  logs_url: ""
+  # Tempo and Loki in deploy/compose.yaml.
+  traces_url: http://tempo:4318/v1/traces
+  logs_url: http://loki:3100/otlp/v1/logs
 
 server:
   # Port to serve on inside the container.

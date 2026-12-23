@@ -1,0 +1,13 @@
+# The dashboards in deploy/grafana/dashboards, in a Switchyard folder. They
+# are files: change them in the repository, not in the UI.
+
+apiVersion: 1
+
+providers:
+  - name: switchyard
+    folder: Switchyard
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/dashboards

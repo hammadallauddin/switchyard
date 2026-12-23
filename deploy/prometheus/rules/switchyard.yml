@@ -1,0 +1,86 @@
+# Recording rules: the series dashboards and alerts read, computed once.
+#
+# Two SLOs, over 30 days, on POST /v1/chat/completions:
+#   availability  99.5% of requests answered without a 5xx
+#   overhead      99% of served requests spend under 10ms in the gateway
+#                 itself (switchyard_gateway_overhead_seconds)
+# Burn rate is the error ratio over a window divided by the error budget
+# (1 - objective): 1 spends the budget in exactly 30 days, 14.4 in two.
+# The alerts (Grafana) pair a long and a short window, as in the Google SRE
+# workbook: 1h and 5m above 14.4 pages, 6h and 30m above 6 warns.
+
+groups:
+  - name: switchyard-slo
+    rules:
+      # Availability: the ratio of 5xx answers; 0 when there are none, and no
+      # value at all without traffic (so a quiet gateway never alerts).
+      - record: slo:switchyard_chat_errors:ratio_rate5m
+        expr: |
+          (sum(rate(switchyard_http_requests_total{route="/v1/chat/completions",status=~"5.."}[5m])) or vector(0))
+          / sum(rate(switchyard_http_requests_total{route="/v1/chat/completions"}[5m]))
+      - record: slo:switchyard_chat_errors:ratio_rate30m
+        expr: |
+          (sum(rate(switchyard_http_requests_total{route="/v1/chat/completions",status=~"5.."}[30m])) or vector(0))
+          / sum(rate(switchyard_http_requests_total{route="/v1/chat/completions"}[30m]))
+      - record: slo:switchyard_chat_errors:ratio_rate1h
+        expr: |
+          (sum(rate(switchyard_http_requests_total{route="/v1/chat/completions",status=~"5.."}[1h])) or vector(0))
+          / sum(rate(switchyard_http_requests_total{route="/v1/chat/completions"}[1h]))
+      - record: slo:switchyard_chat_errors:ratio_rate6h
+        expr: |
+          (sum(rate(switchyard_http_requests_total{route="/v1/chat/completions",status=~"5.."}[6h])) or vector(0))
+          / sum(rate(switchyard_http_requests_total{route="/v1/chat/completions"}[6h]))
+      - record: slo:switchyard_availability:burn_rate5m
+        expr: slo:switchyard_chat_errors:ratio_rate5m / 0.005
+      - record: slo:switchyard_availability:burn_rate30m
+        expr: slo:switchyard_chat_errors:ratio_rate30m / 0.005
+      - record: slo:switchyard_availability:burn_rate1h
+        expr: slo:switchyard_chat_errors:ratio_rate1h / 0.005
+      - record: slo:switchyard_availability:burn_rate6h
+        expr: slo:switchyard_chat_errors:ratio_rate6h / 0.005
+
+      # Overhead: the ratio of served requests over 10ms in the gateway.
+      - record: slo:switchyard_overhead_slow:ratio_rate5m
+        expr: |
+          1 - sum(rate(switchyard_gateway_overhead_seconds_bucket{le="0.01"}[5m]))
+          / sum(rate(switchyard_gateway_overhead_seconds_count[5m]))
+      - record: slo:switchyard_overhead_slow:ratio_rate30m
+        expr: |
+          1 - sum(rate(switchyard_gateway_overhead_seconds_bucket{le="0.01"}[30m]))
+          / sum(rate(switchyard_gateway_overhead_seconds_count[30m]))
+      - record: slo:switchyard_overhead_slow:ratio_rate1h
+        expr: |
+          1 - sum(rate(switchyard_gateway_overhead_seconds_bucket{le="0.01"}[1h]))
+          / sum(rate(switchyard_gateway_overhead_seconds_count[1h]))
+      - record: slo:switchyard_overhead_slow:ratio_rate6h
+        expr: |
+          1 - sum(rate(switchyard_gateway_overhead_seconds_bucket{le="0.01"}[6h]))
+          / sum(rate(switchyard_gateway_overhead_seconds_count[6h]))
+      - record: slo:switchyard_overhead:burn_rate5m
+        expr: slo:switchyard_overhead_slow:ratio_rate5m / 0.01
+      - record: slo:switchyard_overhead:burn_rate30m
+        expr: slo:switchyard_overhead_slow:ratio_rate30m / 0.01
+      - record: slo:switchyard_overhead:burn_rate1h
+        expr: slo:switchyard_overhead_slow:ratio_rate1h / 0.01
+      - record: slo:switchyard_overhead:burn_rate6h
+        expr: slo:switchyard_overhead_slow:ratio_rate6h / 0.01
+
+  - name: switchyard-traffic
+    rules:
+      - record: route_status:switchyard_http_requests:rate5m
+        expr: sum by (route, status) (rate(switchyard_http_requests_total[5m]))
+      - record: route:switchyard_http_request_duration_seconds:p99_5m
+        expr: histogram_quantile(0.99, sum by (le, route) (rate(switchyard_http_request_duration_seconds_bucket[5m])))
+      - record: switchyard_gateway_overhead_seconds:p99_5m
+        expr: histogram_quantile(0.99, sum by (le) (rate(switchyard_gateway_overhead_seconds_bucket[5m])))
+      - record: provider:switchyard_request_duration_seconds:p95_5m
+        expr: histogram_quantile(0.95, sum by (le, provider) (rate(switchyard_request_duration_seconds_bucket[5m])))
+      # The share of each provider instance's attempts that failed.
+      - record: provider:switchyard_provider_attempts_errors:ratio_rate5m
+        expr: |
+          sum by (provider) (rate(switchyard_provider_attempts_total{outcome="error"}[5m]))
+          / sum by (provider) (rate(switchyard_provider_attempts_total[5m]))
+      - record: team_direction:switchyard_tokens:rate5m
+        expr: sum by (team, direction) (rate(switchyard_tokens_total[5m]))
+      - record: team:switchyard_cost_dollars:increase1h
+        expr: sum by (team) (increase(switchyard_cost_micros_total[1h])) / 1e6

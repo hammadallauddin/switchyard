@@ -1,0 +1,404 @@
+# Alert rules, evaluated by Grafana on the Prometheus data source. Each
+# query returns a series for each thing the alert holds for, whatever its
+# value (up == 0 returns 0), and the condition fires on every series
+# returned. Each alert links its runbook (README.md, Runbooks).
+
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: switchyard
+    folder: Switchyard
+    interval: 1m
+    rules:
+      - uid: switchyard-down
+        title: Switchyard replica down
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "up{job=\"switchyard\"} == 0"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Replica {{ $labels.instance }} has not answered a scrape for 2 minutes."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#switchyard-down
+      - uid: availability-burn-fast
+        title: Error budget burning fast
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "slo:switchyard_availability:burn_rate1h > 14.4 and slo:switchyard_availability:burn_rate5m > 14.4"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Chat requests fail fast enough to spend the 30-day error budget in 2 days."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#error-budget-burn
+      - uid: availability-burn-slow
+        title: Error budget burning
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "slo:switchyard_availability:burn_rate6h > 6 and slo:switchyard_availability:burn_rate30m > 6"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Chat requests fail fast enough to spend the 30-day error budget in 5 days."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#error-budget-burn
+      - uid: overhead-burn-fast
+        title: Gateway overhead SLO burning fast
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "slo:switchyard_overhead:burn_rate1h > 14.4 and slo:switchyard_overhead:burn_rate5m > 14.4"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Too many served requests spend over 10ms in the gateway itself."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#gateway-overhead
+      - uid: overhead-burn-slow
+        title: Gateway overhead SLO burning
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "slo:switchyard_overhead:burn_rate6h > 6 and slo:switchyard_overhead:burn_rate30m > 6"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More served requests than budgeted spend over 10ms in the gateway itself."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#gateway-overhead
+      - uid: breaker-open
+        title: Provider breaker open
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "max by (provider) (switchyard_breaker_state) == 1"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The breaker of {{ $labels.provider }} has been open for 5 minutes; its traffic goes to fallbacks."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#provider-breaker-open
+      - uid: budget-degraded
+        title: Budget store degraded
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "max(switchyard_budget_degraded) == 1"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Valkey is unreachable; replicas spend from their local share of each budget."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#budget-store-degraded
+      - uid: usage-events-dropped
+        title: Usage events dropped
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "sum(increase(switchyard_usage_events_dropped_total[10m])) > 0"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Usage events were dropped: the ledger and spend reports miss those calls."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#usage-events-dropped
+      - uid: ledger-lag
+        title: Ledger falling behind
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "sum(clamp_min(kafka_consumergroup_lag{consumergroup=\"switchyard-ledger\"}, 0)) > 1000"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The ledger is over 1,000 usage events behind for 10 minutes."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#ledger-lag
+      - uid: ledger-store-errors
+        title: Ledger cannot store events
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "sum(rate(switchyard_ledger_store_errors_total[5m])) > 0"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The ledger has failed to store usage events for 10 minutes; it keeps retrying."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#ledger-store-errors
+      - uid: outbox-publish-failures
+        title: Outbox cannot publish
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "sum(increase(switchyard_outbox_publish_failures_total[5m])) > 0"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Domain events have not reached Kafka for 10 minutes; key changes are not reaching the gateways."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#outbox-publish-failures
+      - uid: key-snapshot-stale
+        title: Key snapshot stale
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "max by (instance) (switchyard_policy_snapshot_age_seconds) > 300"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Replica {{ $labels.instance }} has not reloaded its team keys for over 5 minutes."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#key-snapshot-stale
+      - uid: admin-auth-failures
+        title: Admin login failures
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "sum(increase(switchyard_admin_auth_failures_total[5m])) > 20"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Over 20 failed admin logins in 5 minutes."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#admin-auth-failures
+      - uid: retention-failed
+        title: Usage retention failed
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "sum(increase(switchyard_ledger_retention_runs_total{result=\"failed\"}[1d])) > 0"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: "The usage retention job failed; raw events are kept past their period."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#retention-failed
+      - uid: postgres-down
+        title: PostgreSQL down
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "pg_up == 0 or up{job=\"postgres\"} == 0"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL (or its exporter) is not answering."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#dependency-down
+      - uid: valkey-down
+        title: Valkey down
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "redis_up == 0 or up{job=\"valkey\"} == 0"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Valkey (or its exporter) is not answering."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#dependency-down
+      - uid: kafka-down
+        title: Kafka down
+        condition: firing
+        data:
+          - refId: query
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: "kafka_brokers < 1 or up{job=\"kafka\"} == 0"
+              instant: true
+          - refId: firing
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$query >= 0'
+        noDataState: OK
+        execErrState: Error
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Kafka (or its exporter) is not answering."
+          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#dependency-down

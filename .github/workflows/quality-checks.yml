@@ -71,6 +71,8 @@ jobs:
         run: make docs && git diff --exit-code -- api/openapi
       - name: Check the generated SQL code matches the queries
         run: make generate && git diff --exit-code -- internal/infra/postgres/queries
+      - name: Check the Prometheus config and test the SLO rules
+        run: make check-observability
 
   unit-tests:
     needs: detect-changes

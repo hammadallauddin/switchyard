@@ -1,0 +1,44 @@
+# Prometheus for the local stack (deploy/compose.yaml). It scrapes the
+# service and the exporters, and keeps the recording rules in rules/.
+# Alerts are Grafana's (deploy/grafana/provisioning/alerting), so there is
+# no Alertmanager.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 30s
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  # Every replica: Compose's DNS answers the service name with each
+  # replica's address. /metrics is on the API port, refused at the edge.
+  - job_name: switchyard
+    dns_sd_configs:
+      - names: [switchyard]
+        type: A
+        port: 8080
+        refresh_interval: 15s
+
+  - job_name: postgres
+    static_configs:
+      - targets: [postgres-exporter:9187]
+
+  - job_name: valkey
+    static_configs:
+      - targets: [valkey-exporter:9121]
+
+  # Kafka topics and the consumer groups' lag (the ledger's is
+  # switchyard-ledger).
+  - job_name: kafka
+    static_configs:
+      - targets: [kafka-exporter:9308]
+
+  # Containers' CPU, memory and network.
+  - job_name: cadvisor
+    static_configs:
+      - targets: [cadvisor:8080]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: [localhost:9090]
