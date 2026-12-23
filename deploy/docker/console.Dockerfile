@@ -1,7 +1,7 @@
 # The admin console: a static build served by unprivileged nginx.
 # Build from the repository root: docker build -f deploy/docker/console.Dockerfile .
 
-FROM node:24-alpine AS build
+FROM node:26-alpine AS build
 WORKDIR /console
 COPY web/console/package.json web/console/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
