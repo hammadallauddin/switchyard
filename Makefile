@@ -3,6 +3,7 @@
 
 SHELL := sh
 GO    ?= go
+OLLAMA_MODEL ?= gemma3:270m
 COMMA := ,
 
 # ---- Settings: override on the command line, e.g. make test RACE=-race ------
@@ -24,8 +25,8 @@ INTEGRATION_PKGS = $(sort $(dir $(shell grep -rl --include='*_test.go' '^//go:bu
 ENV            ?= local
 TAVERN_VERSION ?= 4.0.2
 
-.PHONY: help all fmt tidy docs generate lint build docker up down secrets check-observability \
-	test test-integration test-e2e test-acceptance acceptance-coverage cover clean \
+.PHONY: help all fmt tidy docs generate lint build docker up up-local-llm up-tls certs down secrets check-observability \
+	test test-integration test-e2e test-load test-acceptance acceptance-coverage cover clean \
 	console-check console-test console-e2e
 
 # ---- Everyday ---------------------------------------------------------------
@@ -53,7 +54,7 @@ generate: ## Generate internal/infra/postgres/queries from resources/database (s
 	MSYS_NO_PATHCONV=1 docker run --rm -v "$(CURDIR):/src" -w /src $(SQLC_IMAGE) generate
 
 lint: ## Run every linter, test files included.
-	golangci-lint run --build-tags=e2e,integration
+	golangci-lint run --build-tags=e2e,integration,load
 
 # ---- Build and run ----------------------------------------------------------
 
@@ -69,8 +70,28 @@ docker: ## Build the image; fail if it is over IMAGE_MAX_MB.
 up: secrets ## Start the local stack on :8080 and Grafana on :3000; the Gemini key comes from .env.
 	docker compose -f deploy/compose.yaml up -d --build --wait
 
-down: ## Stop the local stack (data volumes are kept; add -v to docker compose to drop them).
-	docker compose -f deploy/compose.yaml down
+up-local-llm: secrets ## The local stack with Ollama first in the chain and Gemini behind it; pulls the model once.
+	docker compose -f deploy/compose.yaml -f deploy/compose.local-llm.yaml up -d --build --wait
+	docker compose -f deploy/compose.yaml -f deploy/compose.local-llm.yaml exec ollama ollama pull $(OLLAMA_MODEL)
+
+up-tls: secrets certs ## The local stack with TLS at the edge on https://localhost:8443.
+	docker compose -f deploy/compose.yaml -f deploy/compose.tls.yaml up -d --build --wait
+
+certs: ## Write a local TLS certificate for the edge to deploy/certs/ (git-ignored): mkcert if installed, else self-signed.
+	@mkdir -p deploy/certs
+	@test -s deploy/certs/edge.pem || \
+		if command -v mkcert >/dev/null; then \
+			mkcert -cert-file deploy/certs/edge.pem -key-file deploy/certs/edge-key.pem localhost 127.0.0.1; \
+		else \
+			MSYS_NO_PATHCONV=1 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 \
+				-subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1 \
+				-keyout deploy/certs/edge-key.pem -out deploy/certs/edge.pem 2>/dev/null && \
+			echo "self-signed: curl --cacert deploy/certs/edge.pem (mkcert makes one your browser trusts)"; \
+		fi
+	@chmod 644 deploy/certs/edge-key.pem
+
+down: ## Stop the local stack, with any override's services (data volumes are kept; add -v to docker compose to drop them).
+	docker compose -f deploy/compose.yaml down --remove-orphans
 
 secrets: ## Create the local stack's secrets in deploy/secrets/ (git-ignored) if they are missing.
 	@mkdir -p deploy/secrets
@@ -113,6 +134,9 @@ test-integration: ## Integration tests (needs Docker); coverage data in coverage
 
 test-e2e: ## End-to-end spec: the real service against the mock provider.
 	$(GO) test -tags=e2e -count=1 ./cmd/service/
+
+test-load: ## Load and chaos test (needs Docker): LOAD_RATE calls/s (200) for LOAD_DURATION (5m); see tests/load/README.md.
+	$(GO) test -tags=e2e,load -count=1 -timeout 30m -run TestLoad -v ./cmd/service/ | grep -v '^20[0-9][0-9]/'
 
 test-acceptance: ## YAML acceptance tests (pytest + Tavern, in Docker) against a running service: ENV=local (the token comes from deploy/secrets).
 	MSYS_NO_PATHCONV=1 docker run --rm --add-host=host.docker.internal:host-gateway \
