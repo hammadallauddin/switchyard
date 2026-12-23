@@ -21,8 +21,9 @@ func newHandler(logs *bytes.Buffer, router *fakeRouter) http.Handler {
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	return rest.NewHandler(logger, rest.Controllers{
 		Health: rest.NewHealthController(platform.NewHealth(nil)),
-		Chat:   rest.NewChatController(completion.New(router, testRoute(), nil, nil, time.Now, rand.Text), logger),
-		Docs:   rest.NewDocsController(),
+		Chat: rest.NewChatController(
+			completion.New(router, testRoute(), completion.Deps{Now: time.Now, NewID: rand.Text}), nil, logger),
+		Docs: rest.NewDocsController(),
 	})
 }
 

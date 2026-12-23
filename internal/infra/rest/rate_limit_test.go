@@ -32,7 +32,27 @@ func (f *fakeLimiter) Allow(_ context.Context, teamID string, _ tenancy.Limits) 
 	return f.allowed, f.wait, f.err
 }
 
+// limitEvents records what the rate limit tells its observer.
+type limitEvents struct {
+	limited []string
+	failed  int
+}
+
+func (l *limitEvents) Overhead(context.Context, time.Duration) {}
+func (l *limitEvents) RateLimited(_ context.Context, team string) {
+	l.limited = append(l.limited, team)
+}
+func (l *limitEvents) RateLimiterFailed(context.Context) { l.failed++ }
+
 func serveLimited(t *testing.T, limiter *fakeLimiter, logs *bytes.Buffer, withTeam bool) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder, _ := serveObserved(t, limiter, logs, withTeam)
+	return recorder
+}
+
+func serveObserved(
+	t *testing.T, limiter *fakeLimiter, logs *bytes.Buffer, withTeam bool,
+) (*httptest.ResponseRecorder, *limitEvents) {
 	t.Helper()
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", nil)
 	if withTeam {
@@ -42,9 +62,19 @@ func serveLimited(t *testing.T, limiter *fakeLimiter, logs *bytes.Buffer, withTe
 		request = request.WithContext(context.WithValue(request.Context(), callerKey{}, caller))
 	}
 	recorder := httptest.NewRecorder()
-	guard := NewRateLimit(limiter, slog.New(slog.NewJSONHandler(logs, nil))).guard
+	events := &limitEvents{}
+	guard := NewRateLimit(limiter, events, slog.New(slog.NewJSONHandler(logs, nil))).guard
 	guard(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })(recorder, request)
-	return recorder
+	return recorder, events
+}
+
+func TestRateLimit_TellsTheObserver(t *testing.T) {
+	t.Parallel()
+	_, denied := serveObserved(t, &fakeLimiter{wait: time.Second}, &bytes.Buffer{}, true)
+	assert.Equal(t, []string{"support-assist"}, denied.limited, "refusals are counted by team slug")
+	_, down := serveObserved(t, &fakeLimiter{err: errValkeyDown}, &bytes.Buffer{}, true)
+	assert.Equal(t, 1, down.failed)
+	assert.Empty(t, down.limited)
 }
 
 func TestRateLimit_Guard(t *testing.T) {

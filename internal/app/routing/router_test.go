@@ -125,6 +125,28 @@ func TestRouter_FallsBackOnRetryableError(t *testing.T) {
 	assert.Equal(t, []time.Duration{100 * time.Millisecond}, *waits, "half of the 200ms first backoff")
 }
 
+// steppingClock moves a millisecond forward each time it is read.
+func steppingClock() func() time.Time {
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	return func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		now = now.Add(time.Millisecond)
+		return now
+	}
+}
+
+func TestRouter_ReportsTheTimeSpentUpstream(t *testing.T) {
+	t.Parallel()
+	opts := routing.DefaultOptions()
+	opts.Now = steppingClock()
+	router, _ := newRouter(t, opts, &fake{name: primary, chat: answers})
+	result, err := router.Chat(t.Context(), route(primary), request())
+	require.NoError(t, err)
+	assert.Positive(t, result.Upstream, "the clock was read before and after the attempts")
+}
+
 func TestRouter_DoesNotFallBackOn400(t *testing.T) {
 	t.Parallel()
 	first := &fake{name: primary, chat: fails(status(primary, http.StatusBadRequest))}

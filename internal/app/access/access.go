@@ -76,7 +76,8 @@ func (s *Snapshot) Len() int { return len(s.byHash) }
 // Store holds the current snapshot. It is safe for concurrent use: readers
 // never wait for a reload.
 type Store struct {
-	current atomic.Pointer[Snapshot]
+	current  atomic.Pointer[Snapshot]
+	loadedAt atomic.Int64 // Unix nanoseconds of the last load
 }
 
 // Current returns the latest snapshot, or nil before the first load.
@@ -85,4 +86,16 @@ func (s *Store) Current() *Snapshot { return s.current.Load() }
 // Ready reports whether a snapshot has been loaded.
 func (s *Store) Ready() bool { return s.current.Load() != nil }
 
-func (s *Store) set(snapshot *Snapshot) { s.current.Store(snapshot) }
+// LoadedAt is when the current snapshot was loaded; false before the
+// first load.
+func (s *Store) LoadedAt() (time.Time, bool) {
+	if !s.Ready() {
+		return time.Time{}, false
+	}
+	return time.Unix(0, s.loadedAt.Load()), true
+}
+
+func (s *Store) set(snapshot *Snapshot, at time.Time) {
+	s.loadedAt.Store(at.UnixNano())
+	s.current.Store(snapshot)
+}

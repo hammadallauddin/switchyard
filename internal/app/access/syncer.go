@@ -16,8 +16,9 @@ const (
 
 // SyncerOptions tunes a Syncer; zero values take the defaults.
 type SyncerOptions struct {
-	Poll  time.Duration // reload interval; default 30s
-	Retry time.Duration // wait between first-load attempts; default 1s
+	Poll  time.Duration    // reload interval; default 30s
+	Retry time.Duration    // wait between first-load attempts; default 1s
+	Now   func() time.Time // the clock; default time.Now
 }
 
 // Syncer keeps a Store's snapshot current: it loads on start (retrying
@@ -37,6 +38,9 @@ func NewSyncer(load Loader, store *Store, opts SyncerOptions, log *slog.Logger) 
 	}
 	if opts.Retry <= 0 {
 		opts.Retry = defaultRetry
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
 	}
 	return &Syncer{load: load, store: store, opts: opts, log: log}
 }
@@ -77,6 +81,6 @@ func (s *Syncer) reload(ctx context.Context) bool {
 		}
 		return false
 	}
-	s.store.set(NewSnapshot(credentials))
+	s.store.set(NewSnapshot(credentials), s.opts.Now())
 	return true
 }

@@ -42,6 +42,23 @@ type publisher interface {
 	Publish(ctx context.Context, event usage.Event)
 }
 
+// Observer is told how calls end, for metrics. Service tells it nothing
+// about calls without a caller (keys off).
+type Observer interface {
+	// CallFinished reports a call that was routed, served or not.
+	CallFinished(ctx context.Context, call Finished)
+	// BudgetRefused reports a call the team's budget refused (err is
+	// spending.ErrBudgetExceeded or ErrBudgetUnavailable).
+	BudgetRefused(ctx context.Context, team string, err error)
+}
+
+// Finished is a routed call: its usage event and the attempts it took.
+type Finished struct {
+	Team     string // the team's slug
+	Event    usage.Event
+	Attempts []routing.Attempt
+}
+
 // Call is one request to answer.
 type Call struct {
 	Caller    *access.Caller // nil when keys are off: no budget, no usage event
@@ -51,20 +68,31 @@ type Call struct {
 
 // Service answers calls along the configured route.
 type Service struct {
-	router router
-	route  policy.Route
-	budget reserver
-	usage  publisher
-	now    func() time.Time
-	newID  func() string
+	router   router
+	route    policy.Route
+	budget   reserver
+	usage    publisher
+	observer Observer
+	now      func() time.Time
+	newID    func() string
 }
 
-// New returns the service. budget and usage may be nil when keys are off;
-// newID names each usage event.
-func New(
-	router router, route policy.Route, budget reserver, usage publisher, now func() time.Time, newID func() string,
-) *Service {
-	return &Service{router: router, route: route, budget: budget, usage: usage, now: now, newID: newID}
+// Deps are what the service needs besides its router and route. Budget,
+// Usage and Observer may be nil when keys are off.
+type Deps struct {
+	Budget   reserver
+	Usage    publisher
+	Observer Observer
+	Now      func() time.Time
+	NewID    func() string // names each usage event
+}
+
+// New returns the service.
+func New(router router, route policy.Route, deps Deps) *Service {
+	return &Service{
+		router: router, route: route, budget: deps.Budget, usage: deps.Usage, observer: deps.Observer,
+		now: deps.Now, newID: deps.NewID,
+	}
 }
 
 // Chat answers call whole.
@@ -85,7 +113,7 @@ func (s *Service) Chat(ctx context.Context, call Call) (routing.Result, error) {
 	}
 	served := outcome{
 		status: http.StatusOK, provider: result.Provider, model: result.Model,
-		attempts: len(result.Attempts), usage: result.Response.Usage,
+		attempts: result.Attempts, usage: result.Response.Usage,
 	}
 	served.cost = s.cost(result.Provider, result.Model, served.usage)
 	reservation.Commit(ctx, served.cost)
@@ -113,7 +141,9 @@ func (s *Service) Stream(ctx context.Context, call Call) (routing.Stream, error)
 	}
 	out := make(chan chat.Chunk)
 	go s.relay(ctx, call, start, reservation, stream, out)
-	return routing.Stream{Chunks: out, Provider: stream.Provider, Model: stream.Model, Attempts: stream.Attempts}, nil
+	return routing.Stream{
+		Chunks: out, Provider: stream.Provider, Model: stream.Model, Attempts: stream.Attempts, Upstream: stream.Upstream,
+	}, nil
 }
 
 // relay forwards a stream's chunks and settles the call when it is over.
@@ -124,7 +154,7 @@ func (s *Service) relay(
 	defer close(out)
 	served := outcome{
 		status: http.StatusOK, provider: stream.Provider, model: stream.Model,
-		attempts: len(stream.Attempts), streamed: true,
+		attempts: stream.Attempts, streamed: true,
 	}
 	var reported *chat.Usage
 	delivered := 0 // characters sent to the client
@@ -160,7 +190,11 @@ func (s *Service) relay(
 // reserve holds the most the call can cost against the team's budget.
 func (s *Service) reserve(ctx context.Context, call Call) (*spending.Reservation, error) {
 	team := call.Caller.Team
-	return s.budget.Reserve(ctx, team.ID, budget.Micros(team.BudgetMicros), s.route.Estimate(call.Request))
+	reservation, err := s.budget.Reserve(ctx, team.ID, budget.Micros(team.BudgetMicros), s.route.Estimate(call.Request))
+	if err != nil && s.observer != nil {
+		s.observer.BudgetRefused(ctx, team.Slug, err)
+	}
+	return reservation, err
 }
 
 // cost is what usage cost on the entry that served it.
@@ -173,7 +207,7 @@ func (s *Service) cost(provider, model string, used chat.Usage) budget.Micros {
 type outcome struct {
 	status          int
 	provider, model string
-	attempts        int
+	attempts        []routing.Attempt
 	usage           chat.Usage
 	cost            budget.Micros
 	estimated       bool
@@ -182,14 +216,18 @@ type outcome struct {
 
 func (s *Service) record(ctx context.Context, call Call, start time.Time, result outcome) {
 	now := s.now()
-	s.usage.Publish(ctx, usage.Event{
+	event := usage.Event{
 		ID: s.newID(), RequestID: call.RequestID, TeamID: call.Caller.Team.ID, KeyID: call.Caller.KeyID,
 		Provider: result.provider, Model: result.model,
 		PromptTokens: result.usage.PromptTokens, CompletionTokens: result.usage.CompletionTokens,
 		ReasoningTokens: result.usage.ReasoningTokens, Cost: result.cost, UsageEstimated: result.estimated,
-		Status: result.status, Latency: now.Sub(start), FallbackCount: max(0, result.attempts-1),
+		Status: result.status, Latency: now.Sub(start), FallbackCount: max(0, len(result.attempts)-1),
 		Streamed: result.streamed, OccurredAt: now,
-	})
+	}
+	s.usage.Publish(ctx, event)
+	if s.observer != nil {
+		s.observer.CallFinished(ctx, Finished{Team: call.Caller.Team.Slug, Event: event, Attempts: result.attempts})
+	}
 }
 
 // statusOf is the HTTP status a failed route gives the client.
@@ -206,10 +244,11 @@ func statusOf(ctx context.Context, err error) int {
 	return http.StatusInternalServerError
 }
 
-// attemptsOf counts the attempts a failed route made.
-func attemptsOf(err error) int {
+// attemptsOf is the attempts a failed route made, when it says; otherwise
+// one attempt that failed with err.
+func attemptsOf(err error) []routing.Attempt {
 	if exhausted, ok := errors.AsType[*routing.ExhaustedError](err); ok {
-		return len(exhausted.Attempts)
+		return exhausted.Attempts
 	}
-	return 1
+	return []routing.Attempt{{Err: err}}
 }

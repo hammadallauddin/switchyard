@@ -59,6 +59,10 @@ type Result struct {
 	Provider string
 	Model    string
 	Attempts []Attempt
+	// Upstream is the time spent in the router: the attempts and the
+	// backoff between them. The rest of a request's time is the gateway's
+	// own overhead.
+	Upstream time.Duration
 }
 
 // Stream is a stream that has delivered its first chunk. Chunks closes
@@ -69,6 +73,8 @@ type Stream struct {
 	Provider string
 	Model    string
 	Attempts []Attempt
+	// Upstream is the time the router took to find a first chunk.
+	Upstream time.Duration
 }
 
 // DefaultOptions returns the router defaults: one retry, 200ms to 2s
@@ -117,6 +123,7 @@ func (r *Router) BreakerStates() map[string]State {
 // provider's non-retryable error (such as a 400) is returned at once as a
 // *provider.Error; when every entry fails the error is *ExhaustedError.
 func (r *Router) Chat(ctx context.Context, route policy.Route, request chat.Request) (Result, error) {
+	start := r.opts.Now()
 	chainCtx, cancel := context.WithTimeout(ctx, r.opts.RequestTimeout)
 	defer cancel()
 	var response chat.Response
@@ -128,7 +135,10 @@ func (r *Router) Chat(ctx context.Context, route policy.Route, request chat.Requ
 		return err
 	}
 	entry, attempts, err := r.run(ctx, chainCtx, route, call)
-	return Result{Response: response, Provider: entry.Provider, Model: entry.Model, Attempts: attempts}, err
+	return Result{
+		Response: response, Provider: entry.Provider, Model: entry.Model, Attempts: attempts,
+		Upstream: r.opts.Now().Sub(start),
+	}, err
 }
 
 // Stream sends the request along the route until a provider delivers a
@@ -136,6 +146,7 @@ func (r *Router) Chat(ctx context.Context, route policy.Route, request chat.Requ
 // wait for each first chunk and RequestTimeout the whole search. After
 // that StreamIdleTimeout applies between chunks, and there is no fallback.
 func (r *Router) Stream(ctx context.Context, route policy.Route, request chat.Request) (Stream, error) {
+	start := r.opts.Now()
 	chainCtx, cancel := context.WithTimeout(ctx, r.opts.RequestTimeout)
 	defer cancel()
 	var chunks <-chan chat.Chunk
@@ -154,7 +165,10 @@ func (r *Router) Stream(ctx context.Context, route policy.Route, request chat.Re
 		return err
 	}
 	entry, attempts, err := r.run(ctx, chainCtx, route, call)
-	return Stream{Chunks: chunks, Provider: entry.Provider, Model: entry.Model, Attempts: attempts}, err
+	return Stream{
+		Chunks: chunks, Provider: entry.Provider, Model: entry.Model, Attempts: attempts,
+		Upstream: r.opts.Now().Sub(start),
+	}, err
 }
 
 // run tries the route's entries in order with call and returns the entry

@@ -47,6 +47,8 @@ type Controllers struct {
 	Ledger  *LedgerController // nil when the control plane is off: its routes are left out
 	Keys    *KeyAuth          // nil when the control plane is off: the gateway is open
 	Limits  *RateLimit        // nil when the control plane is off: no rate limits
+	// Requests is told about every request (metrics); nil tells no one.
+	Requests RequestObserver
 }
 
 // route is one endpoint: a method and path, and the controller function
@@ -63,7 +65,7 @@ type route struct {
 }
 
 // NewHandler returns the service's HTTP handler: every route in the table,
-// wrapped in request IDs and the access log.
+// wrapped in request IDs, the access log and the request observer.
 func NewHandler(logger *slog.Logger, controllers Controllers) http.Handler {
 	mux := http.NewServeMux()
 	var quiet []string
@@ -73,7 +75,7 @@ func NewHandler(logger *slog.Logger, controllers Controllers) http.Handler {
 			quiet = append(quiet, r.Path)
 		}
 	}
-	return withRequestID(platform.AccessLog(logger, quiet...)(mux))
+	return observe(controllers.Requests, withRequestID(platform.AccessLog(logger, quiet...)(mux)))
 }
 
 // routes is the route table: to add an endpoint, add a line here and the

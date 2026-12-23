@@ -72,3 +72,24 @@ func TestE2E_LogsAreSentOverOTLP(t *testing.T) {
 
 	assert.Positive(t, recorder.posts("/otlp/v1/logs"), "the log lines were sent, flushed at shutdown")
 }
+
+func TestE2E_ACallShowsUpInTheMetrics(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, http.StatusOK, callGateway(t, `{"messages":[{"role":"user","content":"hi"}]}`).code)
+
+	metrics := do(t, http.MethodGet, serviceURL+"/metrics", "").body
+	for _, series := range []string{
+		`switchyard_requests_total\{model="[^"]+",provider="gemini-primary",status="200",team="e2e-callers"\} [1-9]`,
+		`switchyard_tokens_total\{direction="input",provider="gemini-primary",team="e2e-callers"\} [1-9]`,
+		`switchyard_cost_micros_total\{provider="gemini-primary",team="e2e-callers"\} `,
+		`switchyard_provider_attempts_total\{outcome="ok",provider="gemini-primary"\} [1-9]`,
+		`switchyard_http_requests_total\{method="POST",route="/v1/chat/completions",status="200"\} [1-9]`,
+		`switchyard_gateway_overhead_seconds_count [1-9]`,
+		`switchyard_breaker_state\{provider="gemini-primary"\} 0`,
+		`switchyard_policy_snapshot_age_seconds [0-9]`,
+		`switchyard_budget_degraded 0`,
+		`switchyard_usage_events_dropped_total 0`,
+	} {
+		assert.Regexp(t, series, metrics)
+	}
+}

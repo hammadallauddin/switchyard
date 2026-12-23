@@ -69,7 +69,9 @@ func TestStore_ReadyAfterFirstSnapshot(t *testing.T) {
 	var store Store
 	assert.False(t, store.Ready())
 	assert.Nil(t, store.Current())
-	store.set(NewSnapshot([]Credential{credential(nil)}))
+	_, loaded := store.LoadedAt()
+	assert.False(t, loaded, "no load time before the first load")
+	store.set(NewSnapshot([]Credential{credential(nil)}), time.Now())
 	assert.True(t, store.Ready())
 	assert.Equal(t, 1, store.Current().Len())
 }
@@ -134,6 +136,16 @@ func TestSyncer_RetriesTheFirstLoad(t *testing.T) {
 
 	loader.set([]Credential{credential(nil)}, false)
 	require.Eventually(t, store.Ready, waitFor, tick)
+}
+
+func TestSyncer_RecordsWhenTheSnapshotWasLoaded(t *testing.T) {
+	t.Parallel()
+	loadedAt := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	store, _ := startSyncer(t, &fakeLoader{}, SyncerOptions{Poll: time.Hour, Now: func() time.Time { return loadedAt }})
+	require.Eventually(t, store.Ready, waitFor, tick)
+	at, ok := store.LoadedAt()
+	require.True(t, ok)
+	assert.True(t, loadedAt.Equal(at))
 }
 
 func TestSyncer_ReloadsOnChange(t *testing.T) {

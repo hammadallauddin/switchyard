@@ -43,6 +43,7 @@ import (
 	"github.com/hammadallauddin/switchyard/internal/app/spending"
 	"github.com/hammadallauddin/switchyard/internal/domain/policy"
 	"github.com/hammadallauddin/switchyard/internal/infra/changefeed"
+	"github.com/hammadallauddin/switchyard/internal/infra/metrics"
 	"github.com/hammadallauddin/switchyard/internal/infra/outboxrelay"
 	"github.com/hammadallauddin/switchyard/internal/infra/postgres"
 	"github.com/hammadallauddin/switchyard/internal/infra/rest"
@@ -110,7 +111,7 @@ func Run(ctx context.Context, logOutput io.Writer, args []string, getenv func(st
 	}
 	logger := newLogger(logOutput, cfg, telemetry)
 	defer flushTelemetry(ctx, telemetry, logger)
-	metrics := platform.NewMetricsRegistry()
+	registry := platform.NewMetricsRegistry()
 
 	res, err := openResources(ctx, cfg, logger, getenv)
 	if err != nil {
@@ -118,13 +119,14 @@ func Run(ctx context.Context, logOutput io.Writer, args []string, getenv func(st
 	}
 	defer res.close()
 
-	svc, err := newServices(cfg, res, logger, getenv)
+	svc, err := newServices(cfg, res, logger, getenv, metrics.NewGateway(registry))
 	if err != nil {
 		return err
 	}
+	metrics.RegisterGatewayState(registry, svc.gatewayState())
 	health := platform.NewHealth(svc.ready(res))
 	controllers := svc.controllers(health, logger)
-	controllers.Metrics = rest.NewMetricsController(platform.MetricsHandler(metrics))
+	controllers.Metrics = rest.NewMetricsController(platform.MetricsHandler(registry))
 	server := newServer(cfg.Server, rest.NewHandler(logger, controllers))
 	debugDone, err := serveDebug(ctx, cfg.Server)
 	if err != nil {
@@ -338,18 +340,25 @@ type services struct {
 	// deletes the ledger's old raw events.
 	usageConsumer *usagefeed.Consumer
 	retention     *retention.Job
-	logger        *slog.Logger
+	// budget is each team's monthly spend, shared through Valkey.
+	budget *spending.Tracker
+	// gatewayMetrics observes requests, calls and refusals for Prometheus.
+	gatewayMetrics *metrics.Gateway
+	logger         *slog.Logger
 }
 
 // newServices builds the services, injecting the resources each one needs.
-func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(string) string) (services, error) {
+func newServices(
+	cfg config, res *resources, logger *slog.Logger, getenv func(string) string, gatewayMetrics *metrics.Gateway,
+) (services, error) {
 	svc := services{
-		router: routing.New(res.providers, cfg.routerOptions()),
-		route:  cfg.route(),
-		logger: logger,
+		router:         routing.New(res.providers, cfg.routerOptions()),
+		route:          cfg.route(),
+		gatewayMetrics: gatewayMetrics,
+		logger:         logger,
 	}
 	if !cfg.ControlPlane.Enabled {
-		svc.completions = completion.New(svc.router, svc.route, nil, nil, time.Now, newID)
+		svc.completions = completion.New(svc.router, svc.route, completion.Deps{Now: time.Now, NewID: newID})
 		return svc, nil
 	}
 	token, err := platform.LoadSecret(getenv, cfg.ControlPlane.AdminTokenVar)
@@ -375,7 +384,7 @@ func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(st
 	svc.ledger = postgres.NewLedger(res.pool, time.Now)
 	// A month's counter missing from Valkey (expired, or lost with Valkey's
 	// data) starts from what the ledger has recorded.
-	tracker := spending.NewTracker(valkey.NewSpendCounter(res.valkey), svc.ledger, spending.Options{
+	svc.budget = spending.NewTracker(valkey.NewSpendCounter(res.valkey), svc.ledger, spending.Options{
 		Replicas: cfg.ControlPlane.GatewayReplicas, Now: time.Now,
 	}, logger)
 	svc.usage = usagefeed.New(res.kafka, logger)
@@ -383,8 +392,22 @@ func newServices(cfg config, res *resources, logger *slog.Logger, getenv func(st
 	svc.retention = retention.New(svc.ledger, retention.Options{
 		Keep: cfg.Ledger.Retention.Keep, Every: cfg.Ledger.Retention.Every, BatchSize: cfg.Ledger.Retention.BatchSize,
 	}, logger)
-	svc.completions = completion.New(svc.router, svc.route, tracker, svc.usage, time.Now, newID)
+	svc.completions = completion.New(svc.router, svc.route, completion.Deps{
+		Budget: svc.budget, Usage: svc.usage, Observer: gatewayMetrics, Now: time.Now, NewID: newID,
+	})
 	return svc, nil
+}
+
+// gatewayState is what the gateway metrics read at scrape time; with the
+// control plane off, only the breakers.
+func (s services) gatewayState() metrics.GatewayState {
+	state := metrics.GatewayState{Breakers: s.router.BreakerStates, Now: time.Now}
+	if s.budget != nil {
+		state.BudgetDegraded = s.budget.Degraded
+		state.SnapshotLoadedAt = s.keys.LoadedAt
+		state.UsageDropped = s.usage.Dropped
+	}
+	return state
 }
 
 // ready is the readiness check: the resources answer and, with the control
@@ -404,15 +427,16 @@ func (s services) ready(res *resources) func(context.Context) error {
 // controllers builds the HTTP controllers over the services.
 func (s services) controllers(health *platform.Health, logger *slog.Logger) rest.Controllers {
 	controllers := rest.Controllers{
-		Health: rest.NewHealthController(health),
-		Chat:   rest.NewChatController(s.completions, logger),
-		Docs:   rest.NewDocsController(),
+		Requests: s.gatewayMetrics,
+		Health:   rest.NewHealthController(health),
+		Chat:     rest.NewChatController(s.completions, s.gatewayMetrics, logger),
+		Docs:     rest.NewDocsController(),
 	}
 	if s.admin != nil {
 		controllers.Admin = rest.NewAdminController(s.admin, s.adminAuth, time.Now, logger)
 		controllers.Ledger = rest.NewLedgerController(s.ledger, s.admin, time.Now, logger)
 		controllers.Keys = rest.NewKeyAuth(s.keys, time.Now)
-		controllers.Limits = rest.NewRateLimit(s.limiter, logger)
+		controllers.Limits = rest.NewRateLimit(s.limiter, s.gatewayMetrics, logger)
 	}
 	return controllers
 }

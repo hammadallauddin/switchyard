@@ -20,13 +20,15 @@ type teamLimiter interface {
 // limiter itself fails, requests are let through (fail open) and a warning
 // is logged: a limiter outage must not become a gateway outage.
 type RateLimit struct {
-	limiter teamLimiter
-	log     *slog.Logger
+	limiter  teamLimiter
+	observer GatewayObserver // nil tells no one
+	log      *slog.Logger
 }
 
-// NewRateLimit returns the guard over limiter.
-func NewRateLimit(limiter teamLimiter, log *slog.Logger) *RateLimit {
-	return &RateLimit{limiter: limiter, log: log}
+// NewRateLimit returns the guard over limiter; observer (nil for none) is
+// told of each refusal and limiter failure.
+func NewRateLimit(limiter teamLimiter, observer GatewayObserver, log *slog.Logger) *RateLimit {
+	return &RateLimit{limiter: limiter, observer: observer, log: log}
 }
 
 // guard runs after KeyAuth, which puts the caller in the context.
@@ -42,10 +44,16 @@ func (l *RateLimit) guard(next http.HandlerFunc) http.HandlerFunc {
 		if err != nil {
 			l.log.WarnContext(r.Context(), "rate limiter unavailable; letting the request through",
 				slog.String("team", team.Slug), slog.Any("error", err))
+			if l.observer != nil {
+				l.observer.RateLimiterFailed(r.Context())
+			}
 			next(w, r)
 			return
 		}
 		if !allowed {
+			if l.observer != nil {
+				l.observer.RateLimited(r.Context(), team.Slug)
+			}
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(wait)))
 			writeError(w, http.StatusTooManyRequests, codeRateLimitExceeded,
 				"rate limit exceeded for team "+team.Slug+"; retry after the time in Retry-After")
