@@ -136,7 +136,7 @@ cover: ## Merge the coverage data; fail under COVER_MIN percent.
 CONSOLE := cd web/console &&
 
 console-check: ## Console: install, lint, Prettier, typecheck, and check src/api/schema.d.ts matches the API docs.
-	$(CONSOLE) npm ci --no-audit --no-fund
+	$(CONSOLE) npm ci --ignore-scripts --no-audit --no-fund
 	$(CONSOLE) npm run lint
 	$(CONSOLE) npm run format:check
 	$(CONSOLE) npm run typecheck
