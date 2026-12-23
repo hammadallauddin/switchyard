@@ -63,12 +63,16 @@ describe('createClient', () => {
     await client.spendReport('2026-12-01', '2026-12-31', 'model');
     await client.monthToDate('t1', '2026-11');
     await client.monthToDate('t1');
+    await client.getTeam('t1');
+    await client.revokeKey('k1');
 
     const urls = fetch.mock.calls.map(([url]) => url);
     expect(urls).toEqual([
       'http://edge/admin/v1/reports/spend?from=2026-12-01&to=2026-12-31&group_by=model',
       'http://edge/admin/v1/spend/month-to-date?team=t1&month=2026-11',
       'http://edge/admin/v1/spend/month-to-date?team=t1',
+      'http://edge/admin/v1/teams/t1',
+      'http://edge/admin/v1/keys/k1/revoke',
     ]);
     expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).has('Authorization')).toBe(false);
   });

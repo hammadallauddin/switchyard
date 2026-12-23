@@ -50,6 +50,7 @@ export interface IssuedKey {
 
 export interface Client {
   listTeams: () => Promise<Team[]>;
+  getTeam: (id: string) => Promise<Team>;
   createTeam: (team: CreateTeamRequest) => Promise<Team>;
   updateTeam: (id: string, changes: UpdateTeamRequest) => Promise<Team>;
   archiveTeam: (id: string) => Promise<Team>;
@@ -94,6 +95,7 @@ export function createClient(baseUrl: string, getToken: () => string | null): Cl
   const id = encodeURIComponent;
   return {
     listTeams: async () => (await call<Schemas['TeamList']>('GET', '/teams')).data ?? [],
+    getTeam: (teamId) => call('GET', `/teams/${id(teamId)}`),
     createTeam: (team) => call('POST', '/teams', team),
     updateTeam: (teamId, changes) => call('PATCH', `/teams/${id(teamId)}`, changes),
     archiveTeam: (teamId) => call('POST', `/teams/${id(teamId)}/archive`),

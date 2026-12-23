@@ -14,6 +14,7 @@ export function fakeClient(): FakeClient {
   const unanswered = () => Promise.reject(new Error('not answered in this test'));
   return {
     listTeams: vi.fn(unanswered),
+    getTeam: vi.fn(unanswered),
     createTeam: vi.fn(unanswered),
     updateTeam: vi.fn(unanswered),
     archiveTeam: vi.fn(unanswered),

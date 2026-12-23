@@ -2,6 +2,7 @@ import { QueryCache, QueryClient } from '@tanstack/react-query';
 import type { RouteObject } from 'react-router';
 import { ApiError } from './api/client';
 import { AppShell } from './layout/AppShell';
+import { TeamPage } from './teams/TeamPage';
 import { TeamsPage } from './teams/TeamsPage';
 
 /** routes are the console's pages, under AppShell. */
@@ -11,6 +12,7 @@ export const routes: RouteObject[] = [
     children: [
       { index: true, element: <TeamsPage /> },
       { path: 'teams', element: <TeamsPage /> },
+      { path: 'teams/:id', element: <TeamPage /> },
     ],
   },
 ];
