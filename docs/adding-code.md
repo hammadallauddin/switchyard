@@ -254,6 +254,8 @@ cache.
   event.
 - **Tests** are `Test<Type>_<Behaviour>` for the type or function under test:
   `TestChatController_BodyTooLarge`, `TestBreaker_OpensAfterNFailures`. E2e
-  tests are `TestE2E_<Behaviour>`.
+  tests are `TestE2E_<Behaviour>`; an e2e test that proves a feature or
+  failure mode the README lists is `TestScenario_<id>_<Behaviour>`
+  (`TestScenario_S4_KeyRevokedAcrossReplicas`), in its domain's file.
 - **Folders** are packages: short, lowercase, one word, no stutter
   (`routing.Router`, not `routing.RoutingService`).

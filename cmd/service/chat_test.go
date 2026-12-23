@@ -7,6 +7,7 @@ package main_test
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -79,4 +80,27 @@ func TestE2E_ChatRejectsInvalidRequests(t *testing.T) {
 			assert.Contains(t, answer.body, `"type":"invalid_request_error"`)
 		})
 	}
+}
+
+// TestScenario_S5_MidStreamFailureEndsCleanly: when the provider breaks off
+// a stream after it started, the client's stream ends cleanly: an error
+// event, then [DONE], with no second answer spliced in from a fallback.
+func TestScenario_S5_MidStreamFailureEndsCleanly(t *testing.T) {
+	t.Parallel()
+	primary, secondary := startMock(t), startMock(t)
+	addFault(t, primary, `{"cut_after_chunks":1}`)
+	port := freePort(t)
+	baseURL := startService(t, port,
+		writeConfig(t, gatewayConfig(port, [2]string{"gemini-primary", primary}, [2]string{"gemini-secondary", secondary})),
+		fakeKeys, io.Discard)
+
+	stream := do(t, http.MethodPost, baseURL+"/v1/chat/completions", streamRequest)
+	require.Equal(t, http.StatusOK, stream.code, "the stream had started: its status was already sent")
+	data := events(stream.body)
+	require.GreaterOrEqual(t, len(data), 3, stream.body)
+	assert.Contains(t, data[0], `"role":"assistant"`, "the first chunk reached the client")
+	assert.Contains(t, data[len(data)-2], `"code":"upstream_error"`)
+	assert.Equal(t, "[DONE]", data[len(data)-1])
+	assert.NotContains(t, do(t, http.MethodGet, secondary+"/_mock/requests", "").body, "gemini",
+		"no fallback once the client has part of an answer")
 }

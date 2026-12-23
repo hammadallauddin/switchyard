@@ -25,3 +25,6 @@
 /web/console/coverage/
 /web/console/test-results/
 /web/console/playwright-report/
+
+# Local TLS certificate for the edge (make certs)
+/deploy/certs/

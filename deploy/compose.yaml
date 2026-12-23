@@ -133,12 +133,14 @@ services:
     cpus: 0.25
 
   edge:
-    image: nginx:1.30-alpine-slim
+    build:
+      context: ..
+      dockerfile: deploy/docker/edge.Dockerfile
+    image: switchyard-edge
     restart: unless-stopped
-    user: nginx
-    entrypoint: [nginx, -g, "daemon off;", -c, /etc/nginx/edge.conf]
     volumes:
       - ./nginx/edge.conf:/etc/nginx/edge.conf:ro
+      - ./nginx/edge-routes.conf:/etc/nginx/edge-routes.conf:ro
     ports:
       - "8080:8080"
     depends_on: [switchyard, console]

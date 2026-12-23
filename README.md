@@ -8,25 +8,27 @@
 [![Go](https://img.shields.io/github/go-mod/go-version/hammadallauddin/switchyard)](go.mod)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-> **Status:** early development. This README describes only what is merged; sections are added as features land.
+> **Status:** feature-complete for its first release: every feature below is built and proven by a scenario test. See the [roadmap](#roadmap) for what comes next.
 
 **Owner:** [@hammadallauddin](https://github.com/hammadallauddin)
 
-### Scope right now
+### What is built
 
-| Built | Not built yet |
-|---|---|
-| `internal/platform`: config loading, secrets that never print, structured logging with redaction, health checks, graceful HTTP shutdown | Load and chaos tests |
-| Provider layer: a provider-neutral chat model, a provider factory, and Gemini, OpenAI-compatible and Anthropic adapters, each answering whole or streamed | |
-| The gateway: OpenAI-compatible `/v1/chat/completions` (whole or streamed) over one model chain, with retries, backoff, fallback and circuit breakers; Swagger docs generated from code | |
-| The control plane: an admin API (`/admin/v1`, bearer token, lockout and audit) for teams, their limits and budgets, and API keys (stored as hashes), in PostgreSQL; domain events relayed to Kafka through an outbox | |
-| Gateway policy: team API keys (an in-memory snapshot reloaded on change events), per-team rate limits and monthly budgets shared through Valkey, with a degraded mode when Valkey is down, and a usage event per call on Kafka | |
-| The ledger: every usage event read from Kafka into PostgreSQL (once each, by event ID), daily spend totals per team and model, spend reports on the admin API, budgets reseeded from it, raw events kept 90 days | |
-| The admin console (`/console/`): teams, their limits and budgets, API keys (shown once, revoked after a confirmation), this month's spend against each budget, and spend reports | |
-| Observability: Prometheus metrics, OpenTelemetry traces (across Kafka) and logs over OTLP; Grafana dashboards, two SLOs with burn-rate alerts, a runbook per alert; pprof on a debug port | |
-| A local Docker Compose stack: two service replicas and the console behind an nginx edge, PostgreSQL, Kafka, Valkey, and Prometheus, Loki, Tempo and Grafana with exporters; backup and restore scripts | |
-| The service binary (`cmd/service`): one config file per profile, a mock LLM provider with fault injection, e2e and YAML acceptance tests, a 17 MB image | |
-| CI: lint, unit and e2e tests (Go and console, Playwright in a browser), SonarQube quality gate (≥ 80% coverage), image, secret, dependency and code security scans | |
+| Built |
+|---|
+| `internal/platform`: config loading, secrets that never print, structured logging with redaction, health checks, graceful HTTP shutdown |
+| Provider layer: a provider-neutral chat model, a provider factory, and Gemini, OpenAI-compatible and Anthropic adapters, each answering whole or streamed |
+| The gateway: OpenAI-compatible `/v1/chat/completions` (whole or streamed) over one model chain, with retries, backoff, fallback and circuit breakers; Swagger docs generated from code |
+| The control plane: an admin API (`/admin/v1`, bearer token, lockout and audit) for teams, their limits and budgets, and API keys (stored as hashes), in PostgreSQL; domain events relayed to Kafka through an outbox |
+| Gateway policy: team API keys (an in-memory snapshot reloaded on change events), per-team rate limits and monthly budgets shared through Valkey, with a degraded mode when Valkey is down, and a usage event per call on Kafka |
+| The ledger: every usage event read from Kafka into PostgreSQL (once each, by event ID), daily spend totals per team and model, spend reports on the admin API, budgets reseeded from it, raw events kept 90 days |
+| The admin console (`/console/`): teams, their limits and budgets, API keys (shown once, revoked after a confirmation), this month's spend against each budget, and spend reports |
+| Observability: Prometheus metrics, OpenTelemetry traces (across Kafka) and logs over OTLP; Grafana dashboards, two SLOs with burn-rate alerts, a runbook per alert; pprof on a debug port |
+| A local Docker Compose stack: two service replicas and the console behind an nginx edge, PostgreSQL, Kafka, Valkey, and Prometheus, Loki, Tempo and Grafana with exporters; backup and restore scripts |
+| The service binary (`cmd/service`): one config file per profile, a mock LLM provider with fault injection, e2e and YAML acceptance tests, a 17 MB image |
+| CI: lint, unit and e2e tests (Go and console, Playwright in a browser), SonarQube quality gate (≥ 80% coverage), image, secret, dependency and code security scans |
+| Proof: a scenario test per feature and failure mode, and a load and chaos test with [measured results](tests/load/README.md) |
+| Local options: a local model through Ollama first in the chain, TLS at the edge, and a failover demo |
 
 ## Why Switchyard
 
@@ -46,18 +48,20 @@ Switchyard fixes these in one place, without changing how applications call the 
 
 ## Features
 
-Planned; each feature will be proven by an automated scenario test:
+Each feature is proven by an end-to-end scenario test (`cmd/service`, `make test-e2e`) against the real service, PostgreSQL, Kafka and Valkey, with a fake provider injecting the faults:
 
-| Feature | Fixes | Scenario |
+| Feature | Fixes | Scenario test |
 |---|---|---|
-| Automatic failover across keys and providers | P1, P7 | S1 |
-| Per-team monthly budgets, enforced before each call | P2 | S2 |
-| Per-team rate limits | P3 | S3 |
-| Instant key revocation across all gateways | P4 | S4 |
-| Clean errors when a stream breaks mid-answer | P7 | S5 |
-| Spend reports by team, model and day | P5 | S6 |
-| New providers by config (factory pattern) | P6 | S7 |
-| Bounded failure when every provider is down | P7 | S8 |
+| Automatic failover across keys and providers | P1, P7 | `TestScenario_S1_QuotaFallsBackWithoutClientErrors` |
+| Per-team monthly budgets, enforced before each call | P2 | `TestScenario_S2_RunawayJobStoppedAtBudget` |
+| Per-team rate limits | P3 | `TestScenario_S3_NoisyNeighbourIsolated` |
+| Instant key revocation across all gateways | P4 | `TestScenario_S4_KeyRevokedAcrossReplicas` |
+| Clean errors when a stream breaks mid-answer | P7 | `TestScenario_S5_MidStreamFailureEndsCleanly` |
+| Spend reports by team, model and day | P5 | `TestScenario_S6_FinanceReport` |
+| New providers by config (factory pattern) | P6 | `TestScenario_S7_NewProviderByConfig` |
+| Bounded failure when every provider is down | P7 | `TestScenario_S8_AllProvidersDown502` |
+
+And the failure modes around them: Valkey down (`TestScenario_RedisOutageBudgetDegraded`), a replica stopped with calls in flight (`TestScenario_GracefulShutdownDropsNothing`) and keys that expire (`TestScenario_ExpiredKeyRejected`).
 
 ## Tech stack
 
@@ -143,6 +147,25 @@ curl localhost:8080/v1/chat/completions -H "Authorization: Bearer $KEY" \
 ```
 
 A new key works within about a second, once each replica has reloaded its key snapshot.
+
+Two variants of the stack:
+
+```sh
+make up-local-llm   # Ollama first in the chain (a small local model), Gemini behind it
+make up-tls         # TLS at the edge on https://localhost:8443 (mkcert if installed, else self-signed)
+```
+
+### Demo: failover
+
+With `make up-local-llm` running, `scripts/demo/failover.sh` calls the gateway, stops Ollama, calls again, and starts it:
+
+```text
+1. Ollama up     : answered by ollama in 1s
+2. Ollama stopped: answered by gemini in 9s
+3. Ollama back   : answered by ollama in 3s
+```
+
+The client sends the same request every time and never sees an error; the `X-Switchyard-Provider` header says who answered. The second call is slower because it first tries Ollama, which is gone, before the chain moves on to Gemini. The scenario tests prove the same for quotas, outages and broken streams (see [Features](#features)).
 
 ### What a call goes through
 
@@ -399,7 +422,8 @@ PostgreSQL, Valkey or Kafka, or its exporter, is not answering.
 | Lint | `make lint` | no |
 | Unit | `make test` | no |
 | Integration | `make test-integration` | yes |
-| End to end (the service against the mock provider) | `make test-e2e` | no |
+| End to end (the service against the mock provider), the scenario tests included | `make test-e2e` | yes |
+| Load and chaos: two replicas at 200 calls/s for 5 minutes, a provider outage and a replica restart ([results](tests/load/README.md)) | `make test-load` | yes |
 | Acceptance (YAML, pytest + Tavern) against a running service | `make test-acceptance ENV=local` | yes |
 | Acceptance coverage: every documented response code has an acceptance test (nothing runs) | `make acceptance-coverage` | no |
 | Coverage (fails under 80%) | `make cover` | no |
@@ -412,6 +436,16 @@ PostgreSQL, Valkey or Kafka, or its exporter, is not answering.
 | Unit tests with the race detector, in a container | `docker build --target tests .` | yes |
 
 `make test RACE=-race` turns on the race detector, which needs a C compiler; CI always uses it, and the Docker `tests` stage runs it on any machine.
+
+### Measured results
+
+From `make test-load` on a laptop ([method and details](tests/load/README.md)): two replicas, 200 calls/s for 5 minutes (one in five streamed), the primary provider down for a minute and a replica restarted.
+
+| Measure | Result |
+|---|---|
+| Calls answered, chaos included | 59,722 of 59,722 |
+| Gateway overhead p50 / p95 / p99 | 4.2 / 8.6 / 24.7 ms |
+| Key revocation reaching every replica (`TestScenario_S4`) | 74 ms |
 
 ## Project structure
 
@@ -447,14 +481,52 @@ resources/config/                one config file per profile: configuration-<pro
 resources/database/              migrations and sqlc queries
 resources/schemas/               JSON Schemas of the Kafka events
 web/console/                     the admin console (React, TypeScript); src/api/ holds the API client and generated types
-deploy/                          Docker Compose, nginx (edge and console), the console's Dockerfile; Prometheus, Loki, Tempo and Grafana config
+deploy/                          Docker Compose (with local-llm and tls overrides), nginx (edge and console) and their Dockerfiles; Prometheus, Loki, Tempo and Grafana config
 scripts/ops/                     database backup and restore
+scripts/demo/                    the failover demo (make up-local-llm)
 tests/acceptance/                YAML acceptance tests and their per-environment configs
+tests/load/                      the load and chaos test's method and measured results (the test is cmd/service/load_test.go)
 docs/adding-code.md              recipes: adding an endpoint, a domain concept, a provider, a table
 Dockerfile                       the Switchyard image (build, tests, run stages; about 17 MB)
 ```
 
 New code follows the layered layout in [CONTRIBUTING.md](CONTRIBUTING.md#3-where-code-goes); folders are added when the first code needs them.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `make up` fails on `.env`, or the replicas exit at startup naming `GEMINI_API_KEY` | `.env` is missing or has no key. Create it with `GEMINI_API_KEY=<your key>` and run `make up` again. |
+| 401 `invalid_api_key` right after creating a key | The replicas reload keys within about a second; retry. If it persists, the key was revoked or has expired. |
+| 429 `rate_limit_exceeded` | The team's `rps` and `burst` are too low for its traffic; raise them on the admin API or in the console. |
+| 429 `budget_exceeded` | The team spent its monthly budget. Raise `budget_micros`, or wait for the next UTC month. |
+| 429 `edge_rate_limited` | One client address sent more than 50 calls a second; the edge refused them before any replica saw them. |
+| 503 `budget_unavailable` | Valkey is down and this replica does not know the team's month yet. Bring Valkey back (`docker compose -f deploy/compose.yaml start valkey`); known teams keep working meanwhile. |
+| 502 with `attempts` listed | Every chain entry failed. Each attempt names its provider, model and the status it got: 429 for a quota, 5xx for an outage, 401 or 403 for a bad key. |
+| The console asks for the admin token again | The admin API answered 401: the token changed, or `deploy/secrets/admin_token` was regenerated. Sign in with the current one. |
+| The edge answers 404 after a config change | Its config is bind-mounted: recreate it (`docker compose -f deploy/compose.yaml up -d --force-recreate edge`). |
+| `make up-local-llm` answers from Gemini only | The model is still downloading, or Ollama is out of memory (2 GB). `docker compose -f deploy/compose.yaml -f deploy/compose.local-llm.yaml logs ollama`. |
+| `curl https://localhost:8443` fails the certificate check | The certificate is self-signed: install mkcert and delete `deploy/certs/`, or pass `--cacert deploy/certs/edge.pem`. |
+
+## Design decisions
+
+- **One binary, many replicas.** Every replica is the same `cmd/service`; state that must be shared (rate limits, spend) lives in Valkey, and everything durable in PostgreSQL. Replicas are added or stopped with no coordination.
+- **Budgets are reserved before the call, settled after.** A call reserves its worst-case cost (its `max_tokens` at the dearest price in the chain) and settles at its real cost, so concurrent calls can never overspend a budget, only briefly under-use it.
+- **Degraded, not down, when Valkey fails.** Each replica keeps spending from its share of what was left (`1/gateway_replicas`) for teams it has seen this month, and refuses teams it has not: a bounded overspend is better than an outage, an unbounded one is not.
+- **An outbox, not dual writes.** Admin changes and their events are written in one PostgreSQL transaction and relayed to Kafka, so a key revocation can never be saved without its event (or the other way round).
+- **Events in, ledger by event ID.** Usage events go to Kafka and are written to the ledger once each, by event ID, so a redelivery or a replayed partition never charges twice.
+- **No fallback once a stream has started.** A provider that fails mid-stream ends the client's stream with an error event and `[DONE]`; splicing a second provider's answer onto the first would hand the client text that no model wrote.
+- **Providers by config.** Each provider type is an adapter behind one port, chosen by a factory from `type:` in the config; a new OpenAI-compatible endpoint needs no code.
+- **Prompts and completions are never stored or logged.** Only token counts, costs and IDs leave the request.
+- **Lightweight dependencies.** The standard library's HTTP server and router, pgx and sqlc, franz-go, valkey-go and the OpenTelemetry SDK; no web framework, ORM or DI container.
+
+## Roadmap
+
+- **TPM limits:** tokens per minute beside requests per second.
+- **Semantic cache:** answer repeated prompts from a cache, per team and opt-in.
+- **SSO for the console:** OIDC sign-in in place of the shared admin token, with per-user audit.
+- **Helm chart:** the stack on Kubernetes, with the same probes and secrets.
+- **More providers:** native adapters beyond the OpenAI-compatible one (Bedrock, Vertex).
 
 ## Security
 

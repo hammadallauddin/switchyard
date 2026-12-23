@@ -46,12 +46,12 @@ func ledgerOf(t *testing.T, pool *pgxpool.Pool, teamID string) ledgerRows {
 	return rows
 }
 
-// TestE2E_EachCallIsRecordedInTheLedgerAndReported: every call's usage
+// TestScenario_S6_FinanceReport: every call's usage
 // event, whole or streamed, is read from Kafka into the ledger: one row per
 // event, with the cost the event carried, added once to the team's daily
 // totals, and the key's last use recorded. The admin API's spend reports
 // show the same totals.
-func TestE2E_EachCallIsRecordedInTheLedgerAndReported(t *testing.T) {
+func TestScenario_S6_FinanceReport(t *testing.T) {
 	t.Parallel()
 	teamID, key := newTeamKey(t, `"rps":100,"burst":100,"budget_micros":1000000`)
 	whole := doAs(t, key, http.MethodPost, serviceURL+"/v1/chat/completions", chatRequest)
