@@ -12,14 +12,14 @@ groups:
     interval: 1m
     rules:
       - uid: switchyard-down
-        title: Switchyard replica down
+        title: A Switchyard service replica is down
         condition: firing
         data:
           - refId: query
             relativeTimeRange: {from: 600, to: 0}
             datasourceUid: prometheus
             model:
-              expr: "up{job=\"switchyard\"} == 0"
+              expr: "up{job=~\"llm-gateway|team-manager|usage-ledger\"} == 0"
               instant: true
           - refId: firing
             datasourceUid: __expr__
@@ -32,8 +32,8 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: "Replica {{ $labels.instance }} has not answered a scrape for 2 minutes."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#switchyard-down
+          summary: "{{ $labels.job }} replica {{ $labels.instance }} has not answered a scrape for 2 minutes."
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#switchyard-down
       - uid: availability-burn-fast
         title: Error budget burning fast
         condition: firing
@@ -56,7 +56,7 @@ groups:
           severity: critical
         annotations:
           summary: "Chat requests fail fast enough to spend the 30-day error budget in 2 days."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#error-budget-burn
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#error-budget-burn
       - uid: availability-burn-slow
         title: Error budget burning
         condition: firing
@@ -79,7 +79,7 @@ groups:
           severity: warning
         annotations:
           summary: "Chat requests fail fast enough to spend the 30-day error budget in 5 days."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#error-budget-burn
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#error-budget-burn
       - uid: overhead-burn-fast
         title: Gateway overhead SLO burning fast
         condition: firing
@@ -102,7 +102,7 @@ groups:
           severity: critical
         annotations:
           summary: "Too many served requests spend over 10ms in the gateway itself."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#gateway-overhead
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#gateway-overhead
       - uid: overhead-burn-slow
         title: Gateway overhead SLO burning
         condition: firing
@@ -125,7 +125,7 @@ groups:
           severity: warning
         annotations:
           summary: "More served requests than budgeted spend over 10ms in the gateway itself."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#gateway-overhead
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#gateway-overhead
       - uid: breaker-open
         title: Provider breaker open
         condition: firing
@@ -148,7 +148,7 @@ groups:
           severity: warning
         annotations:
           summary: "The breaker of {{ $labels.provider }} has been open for over a minute; its traffic goes to fallbacks."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#provider-breaker-open
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#provider-breaker-open
       - uid: budget-degraded
         title: Budget store degraded
         condition: firing
@@ -171,7 +171,7 @@ groups:
           severity: warning
         annotations:
           summary: "Valkey is unreachable; replicas spend from their local share of each budget."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#budget-store-degraded
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#budget-store-degraded
       - uid: team-budget-nearly-spent
         title: Team budget 80% used
         condition: firing
@@ -194,7 +194,7 @@ groups:
           severity: warning
         annotations:
           summary: "Team {{ $labels.team }} has spent or reserved over 80% of its monthly budget."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#team-budget-nearly-spent
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#team-budget-nearly-spent
       - uid: team-budget-spent
         title: Team budget spent
         condition: firing
@@ -217,7 +217,7 @@ groups:
           severity: warning
         annotations:
           summary: "Team {{ $labels.team }} has spent its monthly budget; its calls are refused until next month."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#team-budget-spent
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#team-budget-spent
       - uid: container-restarting
         title: Container restarting
         condition: firing
@@ -240,7 +240,7 @@ groups:
           severity: warning
         annotations:
           summary: "A {{ $labels.container_label_com_docker_compose_service }} container restarted twice in 15 minutes."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#container-restarting
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#container-restarting
       - uid: usage-events-dropped
         title: Usage events dropped
         condition: firing
@@ -263,7 +263,7 @@ groups:
           severity: warning
         annotations:
           summary: "Usage events were dropped: the ledger and spend reports miss those calls."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#usage-events-dropped
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#usage-events-dropped
       - uid: ledger-lag
         title: Ledger falling behind
         condition: firing
@@ -286,7 +286,7 @@ groups:
           severity: warning
         annotations:
           summary: "The ledger has been over 1,000 usage events behind for 5 minutes."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#ledger-lag
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#ledger-lag
       - uid: ledger-store-errors
         title: Ledger cannot store events
         condition: firing
@@ -309,7 +309,7 @@ groups:
           severity: warning
         annotations:
           summary: "The ledger has failed to store usage events for 10 minutes; it keeps retrying."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#ledger-store-errors
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#ledger-store-errors
       - uid: outbox-publish-failures
         title: Outbox cannot publish
         condition: firing
@@ -332,7 +332,7 @@ groups:
           severity: warning
         annotations:
           summary: "Domain events have not reached Kafka for 10 minutes; key changes are not reaching the gateways."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#outbox-publish-failures
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#outbox-publish-failures
       - uid: key-snapshot-stale
         title: Key snapshot stale
         condition: firing
@@ -355,7 +355,7 @@ groups:
           severity: warning
         annotations:
           summary: "Replica {{ $labels.instance }} has not reloaded its team keys for over 2 minutes."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#key-snapshot-stale
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#key-snapshot-stale
       - uid: admin-auth-failures
         title: Admin login failures
         condition: firing
@@ -378,7 +378,7 @@ groups:
           severity: warning
         annotations:
           summary: "Over 20 failed admin logins in 5 minutes."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#admin-auth-failures
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#admin-auth-failures
       - uid: retention-failed
         title: Usage retention failed
         condition: firing
@@ -401,7 +401,7 @@ groups:
           severity: warning
         annotations:
           summary: "The usage retention job failed; raw events are kept past their period."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#retention-failed
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#retention-failed
       - uid: postgres-down
         title: PostgreSQL down
         condition: firing
@@ -424,7 +424,7 @@ groups:
           severity: critical
         annotations:
           summary: "PostgreSQL (or its exporter) is not answering."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#dependency-down
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#dependency-down
       - uid: valkey-down
         title: Valkey down
         condition: firing
@@ -447,7 +447,7 @@ groups:
           severity: critical
         annotations:
           summary: "Valkey (or its exporter) is not answering."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#dependency-down
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#dependency-down
       - uid: kafka-down
         title: Kafka down
         condition: firing
@@ -470,4 +470,4 @@ groups:
           severity: critical
         annotations:
           summary: "Kafka (or its exporter) is not answering."
-          runbook_url: https://github.com/hammadallauddin/switchyard/blob/main/README.md#dependency-down
+          runbook_url: https://github.com/switchyard-hq/switchyard/blob/main/README.md#dependency-down

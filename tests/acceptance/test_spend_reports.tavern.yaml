@@ -1,7 +1,7 @@
-# Spend reports on the admin API, read from the ledger, behind the admin
+# Spend reports on the admin API, served by usage-ledger, behind the admin
 # token. Needs SWITCHYARD_ADMIN_TOKEN and ACCEPTANCE_RUN_ID, which make
-# test-acceptance sets. The 429 lockout is not triggered here (see
-# notInAcceptance in acceptance_test.go).
+# test-acceptance sets. The 429 lockout is not triggered here: it would lock
+# this runner out for a minute.
 ---
 test_name: An operator reads what teams and keys have spent
 

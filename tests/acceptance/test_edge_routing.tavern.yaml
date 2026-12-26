@@ -1,0 +1,133 @@
+# The edge sends each path to the service that owns it, and keeps the
+# services' internal APIs and metrics off the public port. A route reaching
+# the wrong service would answer 404 there: team-manager has no
+# /admin/v1/keys/last-used, and usage-ledger no key revoke.
+# Needs SWITCHYARD_ADMIN_TOKEN and ACCEPTANCE_RUN_ID; make test-acceptance
+# sets both.
+---
+test_name: The edge routes each admin path to the service that owns it
+
+includes:
+  - !include config/common.yaml
+
+stages:
+  - name: the operator creates a team (team-manager)
+    request:
+      url: "{base_url}/admin/v1/teams"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: &admin
+        Authorization: "Bearer {tavern.env_vars.SWITCHYARD_ADMIN_TOKEN}"
+      json:
+        slug: "edge-{tavern.env_vars.ACCEPTANCE_RUN_ID}"
+        name: Edge routing team
+        rps: 5
+        burst: 10
+        budget_micros: 1000000
+    response:
+      status_code: 201
+      save:
+        json:
+          team_id: id
+
+  - name: the operator issues a key (team-manager)
+    request:
+      url: "{base_url}/admin/v1/teams/{team_id}/keys"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *admin
+      json: { name: edge }
+    response:
+      status_code: 201
+      save:
+        json:
+          key_id: id
+
+  - name: GET /admin/v1/keys/last-used is served by usage-ledger
+    request:
+      url: "{base_url}/admin/v1/keys/last-used"
+      method: GET
+      timeout: !int "{timeout}"
+      headers: *admin
+    response:
+      status_code: 200
+      json:
+        data: !anylist
+
+  - name: POST /admin/v1/keys/{key_id}/revoke is served by team-manager
+    request:
+      url: "{base_url}/admin/v1/keys/{key_id}/revoke"
+      method: POST
+      timeout: !int "{timeout}"
+      headers: *admin
+    response:
+      status_code: 200
+      strict:
+        - json:off
+      json:
+        id: "{key_id}"
+        active: false
+        revoked_at: !anystr
+
+---
+test_name: The services' internal APIs and metrics are not public
+
+includes:
+  - !include config/common.yaml
+
+stages:
+  - name: GET /internal/v1/key-snapshot is 404 at the edge, even with a token
+    request:
+      url: "{base_url}/internal/v1/key-snapshot"
+      method: GET
+      timeout: !int "{timeout}"
+      headers:
+        Authorization: "Bearer {tavern.env_vars.SWITCHYARD_ADMIN_TOKEN}"
+    response:
+      status_code: 404
+      json:
+        error: { type: invalid_request_error, code: not_found, message: !anystr }
+
+  - name: GET /internal/v1/teams/{unknown_id}/month-spend is 404 at the edge
+    request:
+      url: "{base_url}/internal/v1/teams/{unknown_id}/month-spend?month=2026-12"
+      method: GET
+      timeout: !int "{timeout}"
+    response:
+      status_code: 404
+      json:
+        error: { type: invalid_request_error, code: not_found, message: !anystr }
+
+  - name: GET /metrics is 404 at the edge
+    request:
+      url: "{base_url}/metrics"
+      method: GET
+      timeout: !int "{timeout}"
+    response:
+      status_code: 404
+
+---
+test_name: The edge serves the admin console under /console/
+
+includes:
+  - !include config/common.yaml
+
+stages:
+  - name: GET /console redirects to /console/
+    request:
+      url: "{base_url}/console"
+      method: GET
+      timeout: !int "{timeout}"
+      allow_redirects: false
+    response:
+      status_code: 301
+
+  - name: GET /console/ is the console's page
+    request:
+      url: "{base_url}/console/"
+      method: GET
+      timeout: !int "{timeout}"
+    response:
+      status_code: 200
+      headers:
+        content-type: text/html

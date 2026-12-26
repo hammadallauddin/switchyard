@@ -751,8 +751,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "go_goroutines{job=\"switchyard\"}",
-          "legendFormat": "{{instance}}",
+          "expr": "go_goroutines{job=~\"llm-gateway|team-manager|usage-ledger\"}",
+          "legendFormat": "{{job}} {{instance}}",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -803,8 +803,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "go_memstats_heap_inuse_bytes{job=\"switchyard\"}",
-          "legendFormat": "{{instance}}",
+          "expr": "go_memstats_heap_inuse_bytes{job=~\"llm-gateway|team-manager|usage-ledger\"}",
+          "legendFormat": "{{job}} {{instance}}",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -855,8 +855,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.99, sum by (le, instance) (rate(go_sched_pauses_total_gc_seconds_bucket{job=\"switchyard\"}[5m])))",
-          "legendFormat": "{{instance}}",
+          "expr": "histogram_quantile(0.99, sum by (le, job, instance) (rate(go_sched_pauses_total_gc_seconds_bucket{job=~\"llm-gateway|team-manager|usage-ledger\"}[5m])))",
+          "legendFormat": "{{job}} {{instance}}",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"

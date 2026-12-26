@@ -1,15 +1,7 @@
-# Weekly dependency updates.
+# Weekly dependency updates: the actions, the edge image's base, and the
+# images the Compose stack pins. Each service repo updates its own.
 version: 2
 updates:
-  - package-ecosystem: gomod
-    directory: /
-    schedule:
-      interval: weekly
-    commit-message:
-      prefix: build(deps) # Conventional Commits
-    groups:
-      go-minor-patch:
-        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -19,17 +11,14 @@ updates:
     groups:
       actions-minor-patch:
         update-types: [minor, patch]
-  - package-ecosystem: npm
-    directory: /web/console
+  - package-ecosystem: docker
+    directory: /deploy/docker
     schedule:
       interval: weekly
     commit-message:
       prefix: build(deps)
-    groups:
-      console-minor-patch:
-        update-types: [minor, patch]
-  - package-ecosystem: docker
-    directories: [/, /deploy/docker]
+  - package-ecosystem: docker-compose
+    directory: /deploy
     schedule:
       interval: weekly
     commit-message:

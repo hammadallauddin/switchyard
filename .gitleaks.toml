@@ -1,6 +1,6 @@
 # Secret scanning rules for gitleaks (CI job secret-scan).
 # Starts from gitleaks' default rules and adds Switchyard's own API key format,
-# so a leaked team key (internal/domain/tenancy KeyPrefix) fails the build.
+# so a leaked team key (team-manager's KeyPrefix) fails the build.
 title = "switchyard"
 
 [extend]

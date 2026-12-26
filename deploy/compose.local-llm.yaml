@@ -1,5 +1,5 @@
-# A local model: Ollama first in the chain, Gemini behind it
-# (resources/config/configuration-local-llm.yaml).
+# A local model: Ollama first in the chain, Gemini behind it (llm-gateway's
+# resources/config/configuration-local-llm.yaml).
 #   make up-local-llm  (pulls the model on first use; make down stops it)
 # Stop Ollama to watch the gateway fail over: scripts/demo/failover.sh.
 services:
@@ -18,7 +18,7 @@ services:
     mem_limit: 2g
     cpus: 2
 
-  switchyard:
+  llm-gateway:
     environment:
       PROFILE: local-llm
     # Not depends_on: the gateway starts without Ollama and fails over to
