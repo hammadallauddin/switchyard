@@ -16,6 +16,7 @@ concurrency:
 env:
   GOVULNCHECK_VERSION: v1.11.0
   TRIVY_VERSION: 0.77.0
+  GITLEAKS_VERSION: v8.30.1
 
 jobs:
   # Docs-only changes skip the Go jobs (skipped required checks still pass).
@@ -242,10 +243,11 @@ jobs:
         with:
           fetch-depth: 0 # scan the whole history
           persist-credentials: false
+      # The gitleaks CLI (MIT): the gitleaks action needs a paid license for organisations.
       - name: Scan history for leaked secrets
-        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker run --rm -v "$PWD:/repo" "ghcr.io/gitleaks/gitleaks:${GITLEAKS_VERSION}" \
+            git /repo --redact --no-banner --exit-code 1
 
   vulnerability-scan:
     needs: detect-changes

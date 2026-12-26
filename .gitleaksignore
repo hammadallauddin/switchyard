@@ -1,0 +1,3 @@
+# Findings reviewed and judged false positives, by gitleaks fingerprint.
+# A made-up example key hash in the first team-manager contract, since replaced.
+b7c1dec006232fad5745faa52d8db22b5efb72b4:contracts/http/team-manager-internal.v1.yaml:generic-api-key:33

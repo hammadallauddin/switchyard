@@ -1,0 +1,101 @@
+openapi: 3.0.3
+info:
+  title: usage-ledger internal API
+  version: "1"
+  description: >-
+    Called by other Switchyard services only, never by clients: the edge
+    answers 404 for /internal/. Every call needs the shared service token.
+servers:
+  - url: http://usage-ledger:8080
+security:
+  - serviceToken: []
+paths:
+  /internal/v1/teams/{team_id}/month-spend:
+    get:
+      operationId: getTeamMonthSpend
+      summary: What a team spent in one calendar month (UTC), from the ledger.
+      description: >-
+        The gateway calls this to seed a team's spend counter when the counter
+        is missing. A team with no recorded calls that month spent 0.
+      parameters:
+        - name: team_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: month
+          in: query
+          required: true
+          description: the month, as YYYY-MM
+          schema:
+            type: string
+            pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+      responses:
+        "200":
+          description: The month's spend.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MonthSpend"
+              example:
+                team_id: 0194a0b2-5b0d-7c2e-8f3a-0b1c2d3e4f5a
+                month: "2026-12"
+                spent_micros: 1250000
+        "400":
+          description: The team ID or the month is malformed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  message: month must be YYYY-MM
+                  type: invalid_request_error
+                  code: invalid_request
+        "401":
+          description: The service token is missing or wrong.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  message: a valid service token is required
+                  type: invalid_request_error
+                  code: invalid_service_token
+components:
+  securitySchemes:
+    serviceToken:
+      type: http
+      scheme: bearer
+  schemas:
+    MonthSpend:
+      type: object
+      required: [team_id, month, spent_micros]
+      additionalProperties: false
+      properties:
+        team_id:
+          type: string
+          format: uuid
+        month:
+          type: string
+          pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+        spent_micros:
+          type: integer
+          minimum: 0
+          description: micro-dollars
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message, type, code]
+          properties:
+            message:
+              type: string
+            type:
+              type: string
+            code:
+              type: string
