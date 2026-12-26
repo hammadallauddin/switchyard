@@ -1,19 +1,4 @@
-# The build needs only Go sources, go.mod/go.sum, api/ (embedded) and
-# resources/config. Everything else stays out: a smaller context builds
-# faster, and private files never reach the image.
-.claude/
-.git/
-.github/
-bin/
-coverage/
-tests/
-*.md
-*.exe
-.env
-*.env
-# The console's local installs and test output (its image installs its own).
-web/console/node_modules/
-web/console/dist/
-web/console/coverage/
-web/console/test-results/
-web/console/playwright-report/
+# The edge image (deploy/docker/edge.Dockerfile) copies nothing from the
+# context: its config is mounted. Keep the context empty, so private files
+# never reach a build.
+*
