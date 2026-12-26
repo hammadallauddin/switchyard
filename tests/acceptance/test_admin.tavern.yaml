@@ -1,8 +1,8 @@
 # The admin API: teams and their API keys, behind the admin token.
-# Needs SWITCHYARD_ADMIN_TOKEN (the service's admin token) and
+# Needs SWITCHYARD_ADMIN_TOKEN (the stack's admin token) and
 # ACCEPTANCE_RUN_ID (makes this run's team slug unique); make test-acceptance
 # sets both. The 429 lockout is not triggered here: it would lock this
-# runner out for a minute (see notInAcceptance in acceptance_test.go).
+# runner out for a minute.
 ---
 test_name: An operator manages a team and its keys
 

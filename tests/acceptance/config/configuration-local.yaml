@@ -3,10 +3,9 @@
 # What: the Tavern global config for the acceptance tests (pytest + Tavern,
 #   tests/acceptance/test_*.tavern.yaml): where a running Switchyard is and
 #   how long to wait for each answer.
-# Environment: the service in Docker on this machine:
-#   docker run --env-file .env -p 8080:8080 switchyard
-#   The tests run in their own container, so they reach it through
-#   host.docker.internal.
+# Environment: the local stack's edge on this machine (make up, or make
+#   up-mock-llm with no Gemini key). The tests run in their own container,
+#   so they reach it through host.docker.internal.
 # Selected by: make test-acceptance ENV=local
 # Secrets: none; the tests call the public API like any client.
 

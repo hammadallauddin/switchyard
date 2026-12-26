@@ -74,6 +74,9 @@ up-local-llm: secrets ## The local stack with Ollama first in the chain and Gemi
 	docker compose -f deploy/compose.yaml -f deploy/compose.local-llm.yaml up -d --build --wait
 	docker compose -f deploy/compose.yaml -f deploy/compose.local-llm.yaml exec ollama ollama pull $(OLLAMA_MODEL)
 
+up-mock-llm: secrets ## The local stack with the mock provider in place of Gemini: no API key needed.
+	docker compose -f deploy/compose.yaml -f deploy/compose.mock-llm.yaml up -d --build --wait
+
 up-tls: secrets certs ## The local stack with TLS at the edge on https://localhost:8443.
 	docker compose -f deploy/compose.yaml -f deploy/compose.tls.yaml up -d --build --wait
 
@@ -97,11 +100,19 @@ secrets: ## Create the local stack's secrets in deploy/secrets/ (git-ignored) if
 	@mkdir -p deploy/secrets
 	@test -s deploy/secrets/postgres_password || \
 		(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' > deploy/secrets/postgres_password)
-	@test -s deploy/secrets/database_url || \
-		printf 'postgres://switchyard:%s@postgres:5432/switchyard?sslmode=disable' \
-		"$$(cat deploy/secrets/postgres_password)" > deploy/secrets/database_url
+	@# Each service's own database role (postgres/create-service-databases.sh) and its URL.
+	@for service in team_manager usage_ledger; do \
+		test -s deploy/secrets/$${service}_db_password || \
+			(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' > deploy/secrets/$${service}_db_password); \
+		test -s deploy/secrets/$${service}_database_url || \
+			printf 'postgres://%s:%s@postgres:5432/%s?sslmode=disable' "$$service" \
+			"$$(cat deploy/secrets/$${service}_db_password)" "$$service" > deploy/secrets/$${service}_database_url; \
+	done
 	@test -s deploy/secrets/admin_token || \
 		(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' > deploy/secrets/admin_token)
+	@# What the gateways send the internal APIs of team-manager and usage-ledger.
+	@test -s deploy/secrets/service_token || \
+		(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' > deploy/secrets/service_token)
 	@test -s deploy/secrets/valkey_password || \
 		(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' > deploy/secrets/valkey_password)
 	@test -s deploy/secrets/valkey_exporter_password || \

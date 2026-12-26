@@ -1,0 +1,24 @@
+# The mock provider in place of Gemini: the stack runs with no API key and
+# costs nothing. llm-gateway's mock-llm profile points the gateway at the
+# mock (cmd/mock-llm in the llm-gateway repo), which answers every prompt
+# the same way. CI runs the acceptance tests on this stack.
+#   make up-mock-llm  (make down stops it)
+services:
+  mock-llm:
+    build:
+      context: ${SWITCHYARD_REPOS:-../..}/llm-gateway
+      target: mock-llm
+    image: switchyard-mock-llm:local
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 32m
+    cpus: 0.25
+
+  llm-gateway:
+    environment:
+      PROFILE: mock-llm
+      GEMINI_API_KEY: the-mock-takes-any-key
+    depends_on:
+      mock-llm: { condition: service_started }

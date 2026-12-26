@@ -602,8 +602,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(up{job=\"switchyard\"})",
-          "legendFormat": "replicas",
+          "expr": "sum by (job) (up{job=~\"llm-gateway|team-manager|usage-ledger\"})",
+          "legendFormat": "{{job}}",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -666,7 +666,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{service_name=\"switchyard\"} | detected_level=~\"warn|error\"",
+          "expr": "{service_name=~\"llm-gateway|team-manager|usage-ledger\"} | detected_level=~\"warn|error\"",
           "datasource": {
             "type": "loki",
             "uid": "loki"
